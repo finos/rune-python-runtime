@@ -12,6 +12,7 @@ from pydantic import ConfigDict, Field, ValidationError
 from rune.runtime.base_data_class import BaseDataClass
 from rune.runtime.metadata import BaseReference, Reference
 from rune.runtime.object_builder import ObjectBuilder
+from rune.runtime.reference_list import _ReferenceList
 
 
 class CashFlow(BaseDataClass):
@@ -57,6 +58,16 @@ class OptionalLoanBook(BaseDataClass):
                      CashFlow.validator()] = Field(None, validate_default=True)
 
 
+class ReferenceLoanBook(BaseDataClass):
+    '''Generated reference fields accepting inline cash flows and reference tokens.'''
+    refd: Annotated[CashFlow | BaseReference | None,
+                    CashFlow.serializer(), CashFlow.validator(('@key', '@ref'))] = None
+    refs: Annotated[list[CashFlow | BaseReference | None],
+                    CashFlow.serializer(), CashFlow.validator(('@key', '@ref'))] = Field(
+                        ..., min_length=1, max_length=2)
+    _KEY_REF_CONSTRAINTS = {'refd': {'@ref'}, 'refs': {'@ref'}}
+
+
 class KeyedEntity(BaseDataClass):
     '''Key-bearing value from the metadata reuse reproduction in issue #15.'''
     model_config = ConfigDict(defer_build=True)
@@ -93,6 +104,33 @@ class PlainEntityList(BaseDataClass):
         KeyedEntity.serializer(),
         KeyedEntity.validator(('@key', '@key:external')),
     ]
+
+
+@pytest.fixture(params=['direct', 'deferred'])
+def bounded_loan_book(request):
+    '''Use both standalone annotations and the generator's bundled updates.'''
+    annotations = {
+        'loan': CashFlow | None,
+        'loans': list[CashFlow | None],
+    }
+    if request.param == 'direct':
+        class LoanBook(BaseDataClass):
+            loan: Annotated[CashFlow | None, CashFlow.serializer(), CashFlow.validator()] = None
+            loans: Annotated[list[CashFlow | None], CashFlow.serializer(), CashFlow.validator()] = Field(
+                ..., min_length=1, max_length=2)
+    else:
+        class LoanBook(BaseDataClass):
+            model_config = ConfigDict(defer_build=True)
+            loan: None = None
+            loans: None = Field(..., min_length=1, max_length=2)
+
+        for name, annotation in annotations.items():
+            metadata = [CashFlow.serializer(), CashFlow.validator()]
+            LoanBook.model_fields[name].annotation = annotation
+            LoanBook.model_fields[name].metadata += metadata
+            LoanBook.__annotations__[name] = Annotated[annotation, *metadata]
+        LoanBook.model_rebuild(force=True)
+    return LoanBook
 
 
 @pytest.fixture(params=[
@@ -161,6 +199,178 @@ def test_complex_list_rejects_none_elements(load_model):
     '''A nullable list of non-nullable objects must reject None elements.'''
     with pytest.raises(ValidationError):
         load_model(OptionalLoanBook, {'loans': [None]})
+
+
+@pytest.mark.parametrize('field_name, value', [
+    pytest.param('loans', [], id='too-short'),
+    pytest.param('loans', [{'currency': 'EUR', 'amount': '1'}] * 3, id='too-long'),
+    pytest.param('loans', {'currency': 'EUR', 'amount': '1'}, id='object-in-list-field'),
+    pytest.param('loans', [[{'currency': 'EUR', 'amount': '1'}]], id='nested-list'),
+    pytest.param('loan', [{'currency': 'EUR', 'amount': '1'}], id='list-in-scalar-field'),
+    pytest.param('loan', [], id='empty-list-in-scalar-field'),
+])
+def test_complex_fields_enforce_structure(load_model, bounded_loan_book, field_name, value):
+    '''Rune metadata adapters must retain the field's shape and cardinality.'''
+    data = {'loans': [{'currency': 'EUR', 'amount': '1'}], field_name: value}
+
+    with pytest.raises(ValidationError):
+        load_model(bounded_loan_book, data)
+
+
+def test_complex_list_reports_all_invalid_items(load_model, bounded_loan_book):
+    '''Each invalid value keeps its index and the name of the failing field.'''
+    data = {'loans': [{'currency': 'EURO', 'amount': '1'}, {'currency': 'USD', 'amount': '-1'}]}
+    with pytest.raises(ValidationError) as error:
+        load_model(bounded_loan_book, data)
+
+    assert [(e['loc'], e['type']) for e in error.value.errors()] == [
+        (('loans', 0, 'currency'), 'string_too_long'),
+        (('loans', 1, 'amount'), 'greater_than_equal'),
+    ]
+
+
+def test_bounded_complex_list_round_trip(bounded_loan_book):
+    '''Both items at the upper bound survive Rune validation and serialization.'''
+    loans = [{'currency': 'EUR', 'amount': '1'}, {'currency': 'USD', 'amount': '2'}]
+    model = bounded_loan_book.rune_deserialize({'loans': loans})
+
+    assert json.loads(model.rune_serialize())['loans'] == loans
+
+
+def test_complex_list_accepts_declared_nullable_items(load_model, bounded_loan_book):
+    '''Item nullability belongs to the list schema rather than the model decoder.'''
+    model = load_model(bounded_loan_book, {'loans': [None]})
+
+    assert model.loans == [None]
+    assert model.model_dump()['loans'] == [None]
+    assert model.validate_model() == []
+
+
+def test_complex_fields_keep_subtypes_with_container_validation(bounded_loan_book):
+    '''Checking structure must not rebuild a subtype as its declared parent.'''
+    class DetailedCashFlow(CashFlow):
+        detail: str
+
+    loan = DetailedCashFlow(currency='EUR', amount=1, detail='subtype value')
+    model = bounded_loan_book(loan=loan, loans=[loan])
+
+    assert model.loan is loan
+    assert model.loans[0] is loan
+    assert model.loans[0].detail == 'subtype value'
+    assert model.validate_model() == []
+
+
+@pytest.mark.parametrize('count', [0, 3])
+def test_complex_field_revalidation_enforces_cardinality(bounded_loan_book, count):
+    '''An invalid assignment must still fail explicit validation and serialization.'''
+    model = bounded_loan_book(loans=[CashFlow(currency='EUR', amount=1)])
+    model.loans = model.loans * count
+
+    with pytest.raises(ValidationError):
+        model.validate_model()
+    with pytest.raises(ValidationError):
+        model.rune_serialize()
+
+
+@pytest.mark.parametrize('count, error_type', [(0, 'too_short'), (3, 'too_long')])
+def test_reference_list_enforces_cardinality(load_model, count, error_type):
+    '''Every reference counts, even if several entries share one target.'''
+    data = {'refd': {'@key': 'loan', 'currency': 'EUR', 'amount': '1'}, 'refs': [{'@ref': 'loan'}] * count}
+    with pytest.raises(ValidationError) as error:
+        load_model(ReferenceLoanBook, data)
+
+    assert [(e['loc'], e['type']) for e in error.value.errors()] == [(('refs',), error_type)]
+
+
+@pytest.mark.parametrize('count', [0, 3])
+def test_reference_list_revalidation_enforces_cardinality(count):
+    '''Changing a resolved reference list must preserve the field's bounds.'''
+    model = ReferenceLoanBook.rune_deserialize({
+        'refd': {'@key': 'loan', 'currency': 'EUR', 'amount': '1'},
+        'refs': [{'@ref': 'loan'}],
+    })
+    model.refs = model.refs * count
+
+    with pytest.raises(ValidationError):
+        model.validate_model()
+    with pytest.raises(ValidationError):
+        model.rune_serialize()
+    with pytest.raises(ValidationError):
+        ObjectBuilder(ReferenceLoanBook, refs=model.refs).to_model()
+
+
+def test_bounded_reference_list_round_trip():
+    '''A forward reference and its inline target retain distinct occurrences.'''
+    refs = [{'@ref': 'loan'}, {'@key': 'loan', 'currency': 'EUR', 'amount': '1'}]
+    model = ReferenceLoanBook.rune_deserialize({'refs': refs})
+
+    assert isinstance(model.refs, _ReferenceList)
+    assert model.refs[0] is model.refs[1]
+    assert model.resolve_ref_key('refs', 0) == 'loan'
+    assert model.resolve_ref_key('refs', 1) is None
+    assert json.loads(model.rune_serialize())['refs'] == refs
+
+
+def test_reference_fields_report_only_the_invalid_inline_values(load_model):
+    '''Report the actual field and list index without Pydantic union branch labels.'''
+    invalid = {'currency': 'EURO', 'amount': '1'}
+    with pytest.raises(ValidationError) as error:
+        load_model(ReferenceLoanBook, {'refd': invalid, 'refs': [None, invalid]})
+
+    assert [(e['loc'], e['type']) for e in error.value.errors()] == [
+        (('refd', 'currency'), 'string_too_long'),
+        (('refs', 1, 'currency'), 'string_too_long'),
+    ]
+
+
+def test_reference_fields_reject_bare_reference_markers():
+    '''A BaseReference instance has neither a target nor a resolvable key.'''
+    with pytest.raises(ValidationError) as error:
+        ReferenceLoanBook(refd=BaseReference(), refs=[BaseReference()])
+
+    assert [e['loc'] for e in error.value.errors()] == [('refd',), ('refs', 0)]
+
+
+def test_reference_fields_reject_dangling_tokens_on_revalidation():
+    '''Allow staged resolution on input, then reject tokens that remain unresolved.'''
+    missing = {'@ref': 'missing'}
+    model = ReferenceLoanBook.model_validate({'refd': missing, 'refs': [missing]})
+
+    with pytest.raises(ValidationError) as error:
+        model.validate_model()
+    assert [e['loc'] for e in error.value.errors()] == [('refd',), ('refs', 0)]
+    with pytest.raises(ValidationError):
+        model.rune_serialize()
+
+
+def test_reference_fields_resolve_and_round_trip(load_model):
+    '''The scalar can refer forward to a keyed list item alongside a nullable item.'''
+    data = {'refd': {'@ref': 'loan'}, 'refs': [None, {'@key': 'loan', 'currency': 'EUR', 'amount': '1'}]}
+    model = load_model(ReferenceLoanBook, data)
+
+    assert model.refd is model.refs[1]
+    assert model.validate_model() == []
+    assert model.model_dump(mode='json') == data
+
+
+def test_complex_validator_rejects_mismatched_field_at_schema_build():
+    '''A validator for another model cannot silently lose Rune metadata.'''
+    with pytest.raises(TypeError, match=r'CashFlow\.validator\(\).*KeyedEntity'):
+        class WrongHolder(BaseDataClass):
+            item: Annotated[KeyedEntity, CashFlow.validator()]
+
+
+def test_complex_validator_rejects_mismatched_deferred_list_on_rebuild():
+    '''Check the completed annotation when the generator rebuilds a bundle.'''
+    class DeferredHolder(BaseDataClass):
+        model_config = ConfigDict(defer_build=True)
+        items: None = None
+
+    field = DeferredHolder.model_fields['items']
+    field.annotation = list[KeyedEntity | BaseReference | None]
+    field.metadata.append(CashFlow.validator())
+    with pytest.raises(TypeError, match=r'CashFlow\.validator\(\).*KeyedEntity'):
+        DeferredHolder.model_rebuild(force=True)
 
 
 def test_complex_type_preserves_subtype_identity():

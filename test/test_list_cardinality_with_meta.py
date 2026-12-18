@@ -1,27 +1,17 @@
 '''Tests for (0..*) cardinality fields whose element types carry metadata.
 
-Regression tests for the bug where EnumWithMetaMixin.deserialize and
-BasicTypeMetaDataMixin.deserialize called model._init_meta(allowed_meta)
-unconditionally, without guarding against the case where model is a list.
-
-When Pydantic's validator is placed on the outer Annotated wrapper of a
-list-cardinality field (the pattern the Python generator uses for deferred
-bundled types), Pydantic passes the entire list to the validator in a single
-call instead of calling it per-element.  The existing code then does:
-
-    model = obj          # obj is a list
-    ...                  # no isinstance branch matches a list
-    model._init_meta(…)  # AttributeError: 'list' has no _init_meta
-
-These tests call deserialize directly so they are Pydantic-version-independent.
+The enum and basic type factories support direct list calls and initialize
+metadata on each item. Generated enum and complex fields use a decoder per
+item, leaving the list schema to Pydantic.
 '''
 from enum import Enum
+from typing import Annotated
 
 import pytest
-
-from rune.runtime.metadata import ComplexTypeMetaDataMixin, EnumWithMetaMixin, StrWithMeta, _EnumWrapper
-from rune.runtime.base_data_class import BaseDataClass
 from pydantic import Field
+
+from rune.runtime.base_data_class import BaseDataClass
+from rune.runtime.metadata import EnumWithMetaMixin, StrWithMeta, _EnumWrapper
 
 
 class Color(EnumWithMetaMixin, Enum):
@@ -32,11 +22,11 @@ class Color(EnumWithMetaMixin, Enum):
 
 
 # ---------------------------------------------------------------------------
-# EnumWithMetaMixin.deserialize — line 706 in metadata.py
+# EnumWithMetaMixin.deserialize
 # ---------------------------------------------------------------------------
 
 def test_enum_deserialize_list_does_not_raise():
-    '''deserialize must not raise when obj is a list (Pydantic list-level call)'''
+    '''The public enum factory still accepts a list of values.'''
     result = Color.deserialize(['RED', 'BLUE'], allowed_meta=set())
     assert isinstance(result, list)
     assert len(result) == 2
@@ -79,7 +69,7 @@ def test_enum_deserialize_dict_still_works():
 
 
 # ---------------------------------------------------------------------------
-# BasicTypeMetaDataMixin.deserialize — line 523 in metadata.py
+# BasicTypeMetaDataMixin.deserialize
 # ---------------------------------------------------------------------------
 
 def test_strwithmeta_deserialize_list_does_not_raise():
@@ -123,42 +113,45 @@ def test_strwithmeta_deserialize_scalar_still_works():
 
 
 # ---------------------------------------------------------------------------
-# ComplexTypeMetaDataMixin.deserialize — the "Expected ... or dict but got list" error
+# Complex fields with generated serializer and validator annotations
 # ---------------------------------------------------------------------------
 
-class SimpleItem(BaseDataClass, ComplexTypeMetaDataMixin):
+class SimpleItem(BaseDataClass):
     '''minimal complex type with metadata support for testing'''
     value: str = Field(...)
 
 
+class SimpleHolder(BaseDataClass):
+    '''Generated-style fields for multi-valued and single-valued items.'''
+    items: Annotated[list[SimpleItem | None] | None, SimpleItem.serializer(), SimpleItem.validator()] = None
+    item: Annotated[SimpleItem | None, SimpleItem.serializer(), SimpleItem.validator()] = None
+
+
 def test_complex_deserialize_list_does_not_raise():
-    '''ComplexTypeMetaDataMixin.deserialize must not raise when obj is a list'''
-    result = SimpleItem.deserialize(
-        [{'value': 'a'}, {'value': 'b'}], allowed_meta=set()
-    )
+    '''A list field accepts a list of dictionaries.'''
+    result = SimpleHolder.model_validate({'items': [{'value': 'a'}, {'value': 'b'}]}).items
     assert isinstance(result, list)
     assert len(result) == 2
 
 
 def test_complex_deserialize_list_elements_are_instances():
     '''each element in the returned list must be a SimpleItem'''
-    result = SimpleItem.deserialize(
-        [{'value': 'x'}, {'value': 'y'}], allowed_meta=set()
-    )
-    assert all(isinstance(item, SimpleItem) for item in result)
-    assert result[0].value == 'x'
-    assert result[1].value == 'y'
+    result = SimpleHolder.model_validate({'items': [{'value': 'x'}, {'value': 'y'}]}).items
+    assert result is not None
+    first, second = result
+    assert isinstance(first, SimpleItem) and first.value == 'x'
+    assert isinstance(second, SimpleItem) and second.value == 'y'
 
 
 def test_complex_deserialize_empty_list():
     '''empty list returns an empty list without error'''
-    result = SimpleItem.deserialize([], allowed_meta=set())
+    result = SimpleHolder.model_validate({'items': []}).items
     assert result == []
 
 
 def test_complex_deserialize_scalar_dict_still_works():
     '''single dict input is unaffected by the fix'''
-    result = SimpleItem.deserialize({'value': 'z'}, allowed_meta=set())
+    result = SimpleHolder.model_validate({'item': {'value': 'z'}}).item
     assert isinstance(result, SimpleItem)
     assert result.value == 'z'
 

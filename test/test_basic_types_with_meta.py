@@ -119,6 +119,12 @@ class OptionalAnnotatedEnumModel(BaseDataClass):
                           None, validate_default=True)
 
 
+class SchemedEnumList(BaseDataClass):
+    '''A generated (1..2) enum field with scheme metadata (#83).'''
+    values: Annotated[list[EnumType | None], EnumType.serializer(),
+                      EnumType.validator(('@scheme',))] = Field(..., min_length=1, max_length=2)
+
+
 @pytest.fixture(params=[
     pytest.param(lambda cls, data: cls(**data), id='constructor'),
     pytest.param(lambda cls, data: cls.model_validate(data), id='model_validate'),
@@ -499,11 +505,97 @@ def test_optional_annotated_enum_retains_value_and_metadata(load_enum_model, val
     assert model.enum_t.get_meta('scheme') == expected_scheme
 
     expected = value if isinstance(value, dict) else {'@data': value}
-    serialized = model.model_dump_json()
+    assert model.model_dump(warnings='error')['enum_t']['@data'] is EnumType.A
+    serialized = model.model_dump_json(warnings='error')
     assert json.loads(serialized) == {'enum_t': expected}
     restored = OptionalAnnotatedEnumModel.model_validate_json(serialized)
     assert restored.enum_t.enum_instance is EnumType.A
     assert restored.enum_t.get_meta('scheme') == expected_scheme
+
+
+@pytest.mark.parametrize('values', [[], ['A', 'B', 'C'], None, 'A', {'@data': 'B'}])
+def test_enum_list_enforces_cardinality_and_shape(load_enum_model, values):
+    '''Reject invalid list lengths and scalar values before decoding a list as one enum.'''
+    with pytest.raises(ValidationError) as error:
+        load_enum_model(SchemedEnumList, {'values': values})
+    assert [e['loc'] for e in error.value.errors()] == [('values',)]
+
+
+def test_scalar_enum_rejects_list(load_enum_model):
+    with pytest.raises(ValidationError) as error:
+        load_enum_model(AnnotatedEnumModel, {'enum_t': ['A']})
+    assert [e['loc'] for e in error.value.errors()] == [('enum_t',)]
+
+
+@pytest.mark.parametrize('size', [0, 3])
+def test_enum_list_rechecks_cardinality_after_mutation(size):
+    model = SchemedEnumList(values=[EnumType.A])
+    model.values *= size
+
+    with pytest.raises(ValidationError):
+        model.validate_model()
+    with pytest.raises(ValidationError):
+        model.rune_serialize()
+
+
+@pytest.mark.parametrize('values', [
+    [None],
+    [{'@data': 'A', '@scheme': 'first'}, None],
+    [{'@data': 'A', '@scheme': 'first'}, {'@data': 'B', '@scheme': 'second'}],
+])
+def test_enum_list_round_trips_metadata_and_declared_nulls(load_enum_model, values):
+    model = load_enum_model(SchemedEnumList, {'values': values})
+    assert model.validate_model() == []
+    assert json.loads(model.rune_serialize(warnings='error'))['values'] == values
+
+
+@pytest.mark.parametrize('values', [
+    ['invalid', {'@data': 'also invalid'}],
+    [{'@data': None}, ['A']],
+    [123, {'@data': 'B', '@key': 'not allowed'}],
+])
+def test_enum_list_reports_each_invalid_item(load_enum_model, values):
+    with pytest.raises(ValidationError) as error:
+        load_enum_model(SchemedEnumList, {'values': values})
+    assert [e['loc'] for e in error.value.errors()] == [('values', 0), ('values', 1)]
+
+
+def test_enum_list_rejects_members_and_wrappers_from_another_enum():
+    class OtherEnum(EnumWithMetaMixin, Enum):
+        A = 'A'
+
+    wrapped = OtherEnum.deserialize('A', allowed_meta=set())
+    values = [OtherEnum.A, wrapped]
+    with pytest.raises(ValidationError) as error:
+        SchemedEnumList.model_validate({'values': values})
+
+    model = SchemedEnumList(values=[EnumType.A])
+    model.values = values
+    (revalidation_error,) = model.validate_model(raise_exc=False)
+    for failure in (error.value, revalidation_error):
+        assert [(e['loc'], e['type']) for e in failure.errors()] == [
+            (('values', 0), 'rune_enum_type'),
+            (('values', 1), 'rune_enum_type'),
+        ]
+
+
+def test_enum_list_rejects_undeclared_null_item(load_enum_model):
+    class RequiredItems(BaseDataClass):
+        values: Annotated[list[EnumType], EnumType.serializer(), EnumType.validator()]
+
+    with pytest.raises(ValidationError) as error:
+        load_enum_model(RequiredItems, {'values': ['A', None]})
+    assert [e['loc'] for e in error.value.errors()] == [('values', 1)]
+
+
+def test_enum_list_retains_values_from_generated_with_meta_factory():
+    wrapped = EnumType.deserialize({'@data': EnumType.A, '@scheme': 'first'}, allowed_meta={'@scheme'})
+    model = SchemedEnumList(values=[wrapped, EnumType.B])
+
+    assert model.values[0] is wrapped
+    assert json.loads(model.rune_serialize())['values'] == [
+        {'@data': 'A', '@scheme': 'first'}, {'@data': 'B'},
+    ]
 
 
 def test_optional_annotated_enum_accepts_enum_instance():

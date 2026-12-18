@@ -1,17 +1,15 @@
 '''Writing (0..*) attributes whose serializer wraps the whole list.
 
-The generator puts the serializer and validator around the whole list, so the
-list reaches `serialise` in a single call: for a list attribute with metadata,
-and for every list attribute in a generated bundle. `deserialize` already
-handles this (see test_list_cardinality_with_meta.py); these tests cover the
-writing side.
+The generator places the serializer around the whole list, so `serialise`
+receives all items in a single call. The corresponding field validation
+tests are in test_list_cardinality_with_meta.py.
 '''
 import json
 from enum import Enum
 from typing import Annotated, ClassVar, Optional
 
 import pytest
-from pydantic import ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic_core import PydanticSerializationError
 
 from rune.runtime.base_data_class import BaseDataClass
@@ -212,6 +210,33 @@ def test_python_list_keeps_reference_and_inline_occurrences_distinct():
     assert json.loads(model.rune_serialize())['refs'] == [
         {'@ref:external': 'p1'}, {'@key:external': 'p1', 'name': 'A'},
     ]
+
+
+@pytest.mark.parametrize('wrapped', [False, True], ids=['list', 'cow_list'])
+def test_container_validation_preserves_reference_occurrences(wrapped):
+    '''A field adapter must retain occurrence metadata without model-level repair.'''
+    party = Party(name='A')
+    source = Holder(refs=[Reference(party, 'p1'), party])
+    values = rune_cow(source).refs if wrapped else source.refs
+    adapter = TypeAdapter(Annotated[
+        list[Party | None],
+        Party.serializer(),
+        Party.validator(('@key', '@key:external', '@key:scoped')),
+        Field(min_length=1, max_length=2),
+    ])
+
+    validated = adapter.validate_python(values, strict=True)
+
+    assert type(validated) is type(source.refs)
+    assert validated is not source.refs
+    assert validated[0] is validated[1] is party
+    assert validated.reference_at(0) == source.refs.reference_at(0)
+    assert validated.reference_at(1) is None
+    overfull = rune_cow(source.refs * 2) if wrapped else source.refs * 2
+    with pytest.raises(ValidationError):
+        adapter.validate_python(overfull, strict=True)
+    validated.pop()
+    assert len(source.refs) == 2
 
 
 @pytest.mark.parametrize('wrapped', [False, True], ids=['list', 'cow_list'])
@@ -567,6 +592,21 @@ def test_basic_and_enum_reference_lists_round_trip(attribute, value):
     assert values[0] is values[1]
     assert model.model_dump(mode='json', exclude_unset=True) == data
     assert json.loads(model.rune_serialize())[attribute] == data[attribute]
+
+
+@pytest.mark.parametrize('wrapped', [False, True], ids=['list', 'cow_list'])
+def test_enum_reference_list_preserves_wrappers_and_occurrences(wrapped):
+    '''Revalidating an enum list must retain each reference and its original target.'''
+    data = {'colours': [{'@key:external': 'red', '@data': 'Red'}, {'@ref:external': 'red'}]}
+    source = BasicReferenceHolder.rune_deserialize(data)
+    values = rune_cow(source).colours if wrapped else source.colours
+    model = BasicReferenceHolder.model_validate({'colours': values}, strict=True)
+
+    assert model.colours is not source.colours
+    assert model.colours[0] is model.colours[1] is source.colours[0]
+    assert model.resolve_ref_key('colours', 0) is None
+    assert model.resolve_ref_key('colours', 1) == 'red'
+    assert json.loads(model.rune_serialize(warnings='error'))['colours'] == data['colours']
 
 
 def test_inherited_list_reference_constraints_and_overrides():
