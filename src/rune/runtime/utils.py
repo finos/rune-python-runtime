@@ -181,31 +181,28 @@ def rune_only_exists(parent: Any | None, all_attrs: Iterable[str], required: Ite
     parent list must pass.
 
     A list-valued field is set if it has a non-None item. A scalar Rune model
-    or draft is set if it contains a populated field. Other non-None scalars
-    are set even when falsey.
+    is set when it is not None, even if all its fields are empty, as with
+    `exists` and with Java's built objects. A draft (`ObjectBuilder`), which
+    plays the role of Java's builders, is set if it contains a populated
+    field. Other non-None scalars are set even when falsey.
     """
-    # Model and draft classes also import utilities from this module.
-    from rune.runtime.base_data_class import BaseDataClass
+    # Draft classes also import utilities from this module.
     from rune.runtime.object_builder import ObjectBuilder
 
     field_names = set(all_attrs)
     required_names = set(required)
 
-    def is_set(value: Any, seen_models: set[int]) -> bool:
+    def is_set(value: Any, seen_drafts: set[int]) -> bool:
         value = rune_unwrap_proxy(value)
         if _is_rune_list_like(value):
             return any(item is not None for item in value)
-        if not isinstance(value, (BaseDataClass, ObjectBuilder)):
+        if not isinstance(value, ObjectBuilder):
             return value is not None
 
-        if id(value) in seen_models:
+        if id(value) in seen_drafts:
             return False
-        seen_models.add(id(value))
-        if isinstance(value, ObjectBuilder):
-            fields = value._data.values()
-        else:
-            fields = (getattr(value, name, None) for name in type(value).model_fields)
-        return any(is_set(field, seen_models) for field in fields)
+        seen_drafts.add(id(value))
+        return any(is_set(field, seen_drafts) for field in value._data.values())
 
     def matches(obj: Any | None) -> bool:
         if obj is None:
