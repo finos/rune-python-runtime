@@ -5,6 +5,7 @@
 import copy
 import datetime
 import importlib
+import logging
 import uuid
 from collections.abc import Iterable
 from decimal import Decimal
@@ -14,10 +15,12 @@ from typing import Any, Self, get_args
 
 from pydantic import (
     PlainSerializer,
+    ValidationInfo,
     ValidatorFunctionWrapHandler,
     WrapSerializer,
     WrapValidator,
 )
+from pydantic.fields import ModelPrivateAttr
 from pydantic_core import PydanticCustomError
 
 from rune.runtime.reference_list import _ReferenceList
@@ -25,11 +28,18 @@ from rune.runtime.utils import rune_unwrap_proxy
 
 # from rune.runtime.object_registry import get_object
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_META = '_ALLOWED_METADATA'
 META_CONTAINER = '__rune_metadata'
 REFS_CONTAINER = '__rune_references'
 PARENT_PROP = '__rune_parent'
 RUNE_OBJ_MAPS = '__rune_object_maps'
+
+
+def _item_path(where: str | None, index: int) -> str:
+    '''Name a list item by its attribute, for warnings.'''
+    return f'{where}[{index}]' if where else f'[{index}]'
 
 
 def _replaceable(prop):
@@ -292,6 +302,39 @@ class BaseMetaDataMixin:
             raise ValueError('Not allowed metadata provided: '
                              f'{prop_keys - allowed}')
 
+    @classmethod
+    def _discard_undeclared_meta(cls,
+                                 metadata: dict[str, Any],
+                                 allowed_meta: set[str],
+                                 target: Any = None,
+                                 where: str | None = None) -> dict[str, Any]:
+        '''Drop the metadata that the model does not declare, with a warning.
+
+        Only JSON input is read this way, as the serialization specification
+        asks to warn about and discard the attributes that do not conform to
+        the model. Metadata assigned in Python code is still checked by
+        `_init_meta`. The unwanted tags have to go before the object's
+        fields are validated, otherwise a field error would hide them.
+        '''
+        from rune.runtime.base_data_class import _JSON_INPUT  # pylint: disable=import-outside-toplevel,cyclic-import
+        if not metadata or not _JSON_INPUT.get() or not cls.meta_checks_enabled():
+            return metadata
+        target = target or cls
+        # On a Pydantic model class, a private attribute is wrapped.
+        default_meta = getattr(target, DEFAULT_META, None) or set()
+        if isinstance(default_meta, ModelPrivateAttr):
+            default_meta = default_meta.get_default() or set()
+        declared = set(allowed_meta) | set(default_meta)
+        undeclared = [name for name in metadata if name not in declared]
+        if not undeclared:
+            return metadata
+        type_name = getattr(target, '__name__', str(target))
+        for name in undeclared:
+            prefix = f'{where}: ' if where else ''
+            logger.warning("%smetadata '%s' is not declared for %s and was discarded",
+                           prefix, name, type_name)
+        return {k: v for k, v in metadata.items() if k in declared}
+
     def _init_meta(self, allowed_meta: set[str]) -> None:
         '''Validate populated metadata and initialize missing allowed slots.
 
@@ -497,11 +540,12 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
         return res
 
     @classmethod
-    def deserialize(cls, obj, allowed_meta: set[str]):
+    def deserialize(cls, obj, allowed_meta: set[str], where: str | None = None):
         '''method used as pydantic `validator`'''
         obj = rune_unwrap_proxy(obj)
         if isinstance(obj, list):
-            processed = [cls.deserialize(item, allowed_meta) for item in obj]
+            processed = [cls.deserialize(item, allowed_meta, _item_path(where, i))
+                         for i, item in enumerate(obj)]
             return obj.with_values(processed) if isinstance(obj, _ReferenceList) else processed
 
         if isinstance(obj, cls):
@@ -539,6 +583,8 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
             if rune_cls != cls and not issubclass(rune_cls, cls):
                 raise ValueError(f'{rune_cls} has to be a child class of {cls}!')
 
+        metadata = cls._discard_undeclared_meta(metadata, allowed_meta, rune_cls, where)
+
         # Concrete models also inherit Pydantic's BaseModel, which supplies model_validate.
         model = rune_cls.model_validate(fields)  # pyright: ignore[reportAttributeAccessIssue]
         model.__dict__[META_CONTAINER] = metadata
@@ -562,10 +608,11 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
         '''Let the field schema validate None and deserialize Rune values.'''
         allowed = set(allowed_meta)
 
-        def validate(obj: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+        def validate(obj: Any, handler: ValidatorFunctionWrapHandler,
+                     info: ValidationInfo) -> Any:
             if obj is None:
                 return handler(None)
-            return cls.deserialize(obj, allowed)
+            return cls.deserialize(obj, allowed, info.field_name)
 
         return WrapValidator(validate, json_schema_input_type=dict)
 
@@ -595,7 +642,8 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
         return res
 
     @classmethod
-    def deserialize(cls, obj, handler, base_types, allowed_meta: set[str]):
+    def deserialize(cls, obj, handler, base_types, allowed_meta: set[str],
+                    where: str | None = None):
         '''method used as pydantic `validator`'''
         obj = rune_unwrap_proxy(obj)
         if obj is None:
@@ -604,7 +652,9 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
             return obj
         if isinstance(obj, list):
             identity = lambda x: x
-            processed = [cls.deserialize(item, identity, base_types, allowed_meta) for item in obj]
+            processed = [cls.deserialize(item, identity, base_types, allowed_meta,
+                                         _item_path(where, i))
+                         for i, item in enumerate(obj)]
             processed = handler(processed)
             return obj.with_values(processed) if isinstance(obj, _ReferenceList) else processed
         model = obj
@@ -615,6 +665,7 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
                 return ref
             data = obj['@data']
             metadata = {k: v for k, v in obj.items() if k != '@data'}
+            metadata = cls._discard_undeclared_meta(metadata, allowed_meta, where=where)
             model = cls(data, **metadata)  # type: ignore
             model._register_keys(metadata)
         if cls.meta_checks_enabled():
@@ -634,10 +685,13 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
     def validator(cls, allowed_meta: tuple[str]):
         '''default validator for the specific class'''
         allowed = set(allowed_meta)
-        return WrapValidator(partial(cls.deserialize,
-                                     base_types=cls._INPUT_TYPES,
-                                     allowed_meta=allowed),
-                             json_schema_input_type=cls._JSON_OUTPUT)
+
+        def validate(obj: Any, handler: ValidatorFunctionWrapHandler,
+                     info: ValidationInfo) -> Any:
+            return cls.deserialize(obj, handler, cls._INPUT_TYPES, allowed,
+                                   info.field_name)
+
+        return WrapValidator(validate, json_schema_input_type=cls._JSON_OUTPUT)
 
 
 class _DateTimeCopyMixin:
@@ -808,13 +862,14 @@ class EnumWithMetaMixin:
         return res
 
     @classmethod
-    def deserialize(cls, obj, allowed_meta: set[str]):
+    def deserialize(cls, obj, allowed_meta: set[str], where: str | None = None):
         '''method used as pydantic `validator`'''
         obj = rune_unwrap_proxy(obj)
         if isinstance(obj, Reference):
             return obj
         if isinstance(obj, list):
-            processed = [cls.deserialize(item, allowed_meta) for item in obj]
+            processed = [cls.deserialize(item, allowed_meta, _item_path(where, i))
+                         for i, item in enumerate(obj)]
             return obj.with_values(processed) if isinstance(obj, _ReferenceList) else processed
         model = obj
         if (isinstance(obj, str)
@@ -829,6 +884,8 @@ class EnumWithMetaMixin:
                 return ref
             data = obj['@data']
             metadata = {k: v for k, v in obj.items() if k != '@data'}
+            metadata = _EnumWrapper._discard_undeclared_meta(  # pylint: disable=protected-access
+                metadata, allowed_meta, where=where)
             model = _EnumWrapper(cls(data))  # type: ignore
             model.set_meta(check_allowed=False, **metadata)
             model._register_keys(metadata)  # pylint: disable=protected-access
@@ -849,10 +906,11 @@ class EnumWithMetaMixin:
         '''Let the field schema validate None and deserialize Rune enums.'''
         allowed = set(allowed_meta)
 
-        def validate(obj: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+        def validate(obj: Any, handler: ValidatorFunctionWrapHandler,
+                     info: ValidationInfo) -> Any:
             if obj is None:
                 return handler(None)
-            return cls.deserialize(obj, allowed)
+            return cls.deserialize(obj, allowed, info.field_name)
 
         return WrapValidator(validate, json_schema_input_type=str | dict)
 
