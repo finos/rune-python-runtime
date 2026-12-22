@@ -8,8 +8,8 @@ from collections.abc import Generator, Mapping, MutableSequence
 from contextlib import contextmanager
 from decimal import Decimal
 from enum import Enum
-from functools import cache
-from typing import Any, ForwardRef, Literal, Self, cast, get_args
+from functools import cache, partial
+from typing import Annotated, Any, ForwardRef, Literal, Self, cast, get_args
 
 from pydantic import (
     BaseModel,
@@ -20,9 +20,11 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     WrapSerializer,
+    WrapValidator,
     model_serializer,
     model_validator,
 )
+from pydantic.errors import PydanticUserError
 from pydantic.main import IncEx
 
 from rune.runtime.conditions import ConditionViolationError, get_conditions
@@ -31,10 +33,12 @@ from rune.runtime.metadata import (
     RUNE_OBJ_MAPS,
     BaseMetaDataMixin,
     BaseReference,
+    BasicTypeMetaDataMixin,
     ComplexTypeMetaDataMixin,
     Reference,
     UnresolvedReference,
     _EnumWrapper,
+    _RuneValueValidator,
 )
 from rune.runtime.reference_list import _ReferenceList
 from rune.runtime.utils import rune_unwrap_proxy
@@ -44,6 +48,19 @@ logger = logging.getLogger(__name__)
 ROOT_CONTAINER = '__rune_root_metadata'
 _LIST_INDICES = TypeAdapter(list[int])
 _JSON_INPUT = contextvars.ContextVar('rune_json_input', default=False)
+
+
+def _is_metadata_validator(metadata: Any) -> bool:
+    '''Identify Rune's metadata validators without including field constraints.'''
+    if isinstance(metadata, _RuneValueValidator):
+        return True
+    if not isinstance(metadata, WrapValidator):
+        return False
+    func = metadata.func
+    if not isinstance(func, partial):
+        return False
+    owner = getattr(func.func, '__self__', None)
+    return isinstance(owner, type) and issubclass(owner, BasicTypeMetaDataMixin)
 
 
 @contextmanager
@@ -90,6 +107,24 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
 
     @classmethod
     @cache
+    def _metadata_assignment_adapters(cls) -> dict[str, TypeAdapter]:
+        '''Validate only Rune metadata on assignment, leaving field bounds to model validation.'''
+        adapters: dict[str, TypeAdapter] = {}
+        for name, field in cls.model_fields.items():
+            validators = tuple(metadata for metadata in field.metadata
+                               if _is_metadata_validator(metadata))
+            if validators:
+                annotation = Annotated[field.annotation, *validators]
+                try:
+                    adapters[name] = TypeAdapter(
+                        annotation,
+                        config=ConfigDict(arbitrary_types_allowed=True))
+                except PydanticUserError:
+                    adapters[name] = TypeAdapter(annotation)
+        return adapters
+
+    @classmethod
+    @cache
     def _reference_fields(cls) -> tuple[str, ...]:
         '''Cache fields that declare reference permissions or reference tokens.'''
         return tuple(name for name, field in cls.model_fields.items()
@@ -113,6 +148,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
         cls._containment_fields.cache_clear()
         cls._reference_constraints.cache_clear()
         cls._choice_option_class.cache_clear()
+        cls._metadata_assignment_adapters.cache_clear()
         return super().model_rebuild(force=force, raise_errors=raise_errors,
                                      _parent_namespace_depth=_parent_namespace_depth + 1,
                                      _types_namespace=_types_namespace)
@@ -124,6 +160,13 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             reference_list = self._prepare_reference_list(name, value, copy_existing=True)
             if reference_list is not None:
                 value = reference_list
+            else:
+                adapter = type(self)._metadata_assignment_adapters().get(name)
+                if adapter is not None:
+                    try:
+                        value = adapter.validate_python(value)
+                    except (KeyError, TypeError, ValidationError, ValueError):
+                        pass
             # replace reference with an object
             if name in self._get_rune_refs_container():
                 self._remove_rune_ref(name)
