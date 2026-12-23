@@ -24,12 +24,11 @@ def _clone_for_write(value: Any) -> Any:
     return copy.deepcopy(value)
 
 
-def _rebind_references(owner: BaseDataClass, value: Any) -> Any:
+def _rebind_references(owner: BaseDataClass | None, value: Any, borrowed: _BorrowedModels) -> Any:
     """Resolve only incoming occurrences against the detached graph."""
     if isinstance(value, Reference):
-        try:
-            target = owner.get_object_by_key(value.target_key, value.key_type)
-        except KeyError:
+        target = borrowed.resolve(owner, value.target, value.target_key, value.key_type)
+        if target is value.target:
             return value
         rebound = copy.copy(value)
         rebound.target = target
@@ -37,17 +36,16 @@ def _rebind_references(owner: BaseDataClass, value: Any) -> Any:
     if isinstance(value, _ReferenceList):
         targets = {}
         for item, reference in value.reference_items():
-            try:
-                targets[id(item)] = owner.get_object_by_key(*reference)
-            except KeyError:
-                continue
+            target = borrowed.resolve(owner, item, *reference)
+            if target is not item:
+                targets[id(item)] = target
         # A transferred batch can also contain the same target inline.
         # Keep each occurrence's original flag, including the inline ones.
         if targets:
             return value.with_values(targets.get(id(item), item) for item in value)
         return value
     if isinstance(value, (list, tuple)) and any(isinstance(item, Reference) for item in value):
-        return [_rebind_references(owner, item) for item in value]
+        return [_rebind_references(owner, item, borrowed) for item in value]
     return value
 
 
@@ -69,7 +67,23 @@ def _wrap_child(value: Any, on_write: Callable[[Any], Any] | None) -> Any:
 
 
 class _BorrowedModels(WeakValueDictionary[int, BaseDataClass]):
-    """Remember caller-owned inline models across replacements of a list."""
+    """Remember caller-owned models across replacements of a list."""
+
+    @cached_property
+    def detached(self) -> WeakValueDictionary[int, BaseDataClass]:
+        """Copies of external targets are absent from the draft's containment registry."""
+        return WeakValueDictionary()
+
+    def resolve(self, owner: BaseDataClass | None, target: Any, key: str, kind: KeyType) -> Any:
+        """Keep a local target canonical, or borrow the incoming target until a write."""
+        if owner is not None:
+            try:
+                return owner.get_object_by_key(key, kind)
+            except KeyError:
+                pass
+        if id(target) not in self.detached:
+            self.remember(target, owner)
+        return target
 
     def remember(self, values, owner) -> None:
         if isinstance(values, _ReferenceList):
@@ -196,7 +210,7 @@ class _COWObject(_COWBase):
     def _set_attr(self, name: str, value: Any) -> Any:
         shadow = self._ensure_shadow()
         if name in type(shadow)._reference_fields():
-            value = _rebind_references(shadow, value)
+            value = _rebind_references(shadow, value, self._borrowed)
             if isinstance(value, (list, tuple)):
                 # Record caller ownership before the setter wires parents.
                 self._borrowed.remember(value, shadow)
@@ -307,7 +321,6 @@ class _COWList(_COWBase, MutableSequence):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # New inline models supplied after the parent detached are borrowed.
         # Multiple occurrences of one model must detach together on first edit.
         self._borrowed_proxies: WeakValueDictionary[int, _COWObject] = WeakValueDictionary()
         self._pending: WeakValueDictionary[int, _COWObject] | None = None
@@ -324,13 +337,18 @@ class _COWList(_COWBase, MutableSequence):
 
     def _detach_item(self, shadow: _ReferenceList, target: BaseDataClass) -> BaseDataClass:
         """Replace all aliases while retaining the list's occurrence flags."""
-        owner = shadow._owner
+        positions = [pos for pos, item in enumerate(shadow) if item is target]
+        # A reference alone does not make its target a containment child.
+        owner = shadow._owner if any(shadow.reference_at(pos) is None for pos in positions) else None
         parent = target.get_rune_parent()
         memo = {id(parent): owner} if parent is not None else {}
         detached = copy.deepcopy(target, memo)
         self._borrowed_proxies.pop(id(target), None)
-        positions = [pos for pos, item in enumerate(shadow) if item is target]
-        if owner is not None and positions:
+        if owner is None:
+            # The caller's parent and its key registry were excluded from the copy.
+            detached._register_keys(detached.serialise_meta())
+            self._borrowed.detached[id(detached)] = detached
+        else:
             for kind in KeyType:
                 if key := target.get_meta(kind.key_tag):
                     registry = owner._get_object_map(kind)
@@ -399,8 +417,7 @@ class _COWList(_COWBase, MutableSequence):
 
     def _incoming(self, shadow, value):
         if isinstance(shadow, _ReferenceList):
-            if shadow._owner is not None:
-                value = _rebind_references(shadow._owner, value)
+            value = _rebind_references(shadow._owner, value, self._borrowed)
             self._borrowed.remember(value, shadow._owner)
         return value
 
@@ -441,7 +458,11 @@ class _COWList(_COWBase, MutableSequence):
 
     def _set_item(self, index, value: Any) -> None:
         shadow = self._ensure_shadow()
-        shadow[index] = self._incoming(shadow, rune_unwrap(value))
+        value = rune_unwrap(value)
+        if isinstance(index, slice) and isinstance(shadow, _ReferenceList) and not isinstance(value, (list, tuple)):
+            # Resolve and track each reference before the slice consumes an iterator.
+            value = [rune_unwrap(item) for item in value]
+        shadow[index] = self._incoming(shadow, value)
         self._mark_written()
 
     def _rune_get_attr(self, attrib: str) -> Any:

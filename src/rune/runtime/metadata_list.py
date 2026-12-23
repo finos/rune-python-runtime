@@ -27,7 +27,7 @@ def _watch_new_keys(undo: ExitStack, owner: BaseDataClass, incoming: dict) -> No
         seen.add(id(parent))
         maps = parent.__dict__.get(RUNE_OBJ_MAPS)
         if maps is None:
-            undo.callback(parent.__dict__.pop, RUNE_OBJ_MAPS, None)
+            undo.callback(parent.__dict__.pop, RUNE_OBJ_MAPS, None)  # type: ignore
         else:
             for kind, additions in incoming.items():
                 if kind not in maps:

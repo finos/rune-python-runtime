@@ -114,6 +114,83 @@ def test_existing_detached_target_is_not_borrowed_again(replace):
     assert source.refs[0] is child and child.name == 'A'
 
 
+@pytest.mark.parametrize('mode', ['assign', 'append', 'extend', 'slice', 'iterator', 'index', 'transfer'])
+@pytest.mark.parametrize('nested', [False, True], ids=['field', 'nested-list'])
+def test_incoming_reference_only_detaches_on_first_write(mode, nested):
+    """A reference to another graph must not grant write access to its child (#102)."""
+    source = CodeBook(child=KeyedCodes(codes=['EUR']))
+    ref = Reference(source.child, 'p1')
+    draft = rune_cow(CodeBook())
+    if mode == 'assign':
+        draft.refs = [ref]
+    elif mode == 'append':
+        draft.refs.append(ref)
+    elif mode == 'extend':
+        draft.refs.extend([ref])
+    elif mode == 'slice':
+        draft.refs[:] = [ref]
+    elif mode == 'iterator':
+        draft.refs[:] = iter([ref])
+    elif mode == 'index':
+        draft.refs.append(KeyedCodes())
+        draft.refs[0] = ref
+    else:
+        draft.refs = CodeBook(refs=[ref]).refs
+
+    saved = draft.refs[0]
+    assert rune_unwrap_proxy(saved) is source.child
+    if nested:
+        saved.codes[0] = 'USD'
+    else:
+        saved.name = 'B'
+    assert source.child.name == 'A' and source.child.codes == ['EUR']
+    assert source.child.get_rune_parent() is source
+    assert source.get_object_by_key('p1', KeyType.EXTERNAL) is source.child
+
+    result = rune_finalize_return(draft)
+    target = result.refs[0]
+    assert target is rune_unwrap_proxy(saved) and target is not source.child
+    assert target.name == ('A' if nested else 'B')
+    assert target.codes == (['USD'] if nested else ['EUR'])
+    assert target.codes[0].get_rune_parent() is target
+    assert target.get_rune_parent() is None
+    assert target.get_object_by_key('p1', KeyType.EXTERNAL) is target
+    with pytest.raises(KeyError):
+        result.get_object_by_key('p1', KeyType.EXTERNAL)
+    assert result.model_dump(mode='json')['refs'] == [{'@ref:external': 'p1'}]
+
+
+def test_incoming_reference_aliases_share_a_single_detached_copy():
+    target = KeyedCodes(codes=['EUR'])
+    draft = rune_cow(CodeBook())
+    draft.refs = [Reference(target, 'p1'), Reference(target)]
+    saved = draft.refs[1]
+    draft.refs[0].name = 'B'
+    detached = rune_unwrap_proxy(saved)
+    draft.refs.append(Reference(saved))
+    draft.refs[2].codes.append('GBP')
+    result = rune_finalize_return(draft)
+    assert result.refs[0] is result.refs[1] is result.refs[2] is detached
+    assert detached.name == 'B' and detached.codes == ['EUR', 'GBP']
+    assert target.name == 'A' and target.codes == ['EUR']
+    assert result.model_dump(mode='json')['refs'] == [{'@ref:external': 'p1'}] * 3
+
+
+def test_incoming_reference_to_detached_descendant_stays_canonical():
+    class Shelf(CodeBook):
+        nested: Annotated[CodeBook, CodeBook.validator(), CodeBook.serializer()]
+
+    source = Shelf(nested=CodeBook(child=KeyedCodes()))
+    ref = Reference(source.nested.child, 'p1')
+    draft = rune_cow(source)
+    draft.refs = [ref]
+    draft.refs[0].name = 'B'
+    result = rune_finalize_return(draft)
+    assert result.refs[0] is result.nested.child is result.get_object_by_key('p1', KeyType.EXTERNAL)
+    assert result.nested.child.get_rune_parent() is result.nested
+    assert result.nested.child.name == 'B' and source.nested.child.name == 'A'
+
+
 @pytest.mark.parametrize('mode', ['assign', 'append', 'extend', 'slice', 'reassign', 'reuse'])
 @pytest.mark.parametrize('index', [0, 1])
 def test_incoming_target_detaches_once_for_all_occurrences(mode, index):
