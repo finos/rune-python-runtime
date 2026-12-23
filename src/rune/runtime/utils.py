@@ -428,21 +428,16 @@ def rune_sorted(values: Iterable[Any], *, key: Callable[[Any], Any] | None = Non
 
 def rune_add_to_list(rune_list: list, value: Any) -> None:
     '''
-    Adds a value to a list-like attribute of a rune model object.
-
-    Parameters:
-    obj (Any): The object whose attribute is to be modified.
-    attrib (str): The list-like attribute to add the value to.
-    value (Any): The value to add to the attribute.
+    Append a present scalar or extend with all items of a supplied sequence.
     '''
     if isinstance(rune_list, MutableSequence):
         if isinstance(value, MutableSequence):
             rune_list.extend(value)
-        else:
+        elif value is not None:
             rune_list.append(value)
     else:
         raise TypeError(
-            "The rune_list for rune_add_to_list has to be an isntance of list "
+            "The rune_list for rune_add_to_list has to be an instance of list "
             "and cannot be None.")
 
 
