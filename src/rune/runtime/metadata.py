@@ -8,7 +8,7 @@ import importlib
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from functools import cache, lru_cache, partial, reduce
 from operator import or_
@@ -19,6 +19,7 @@ from pydantic import (
     GetCoreSchemaHandler,
     PlainSerializer,
     PlainValidator,
+    ValidationInfo,
     ValidatorFunctionWrapHandler,
     WrapSerializer,
     WrapValidator,
@@ -35,6 +36,7 @@ META_CONTAINER = '__rune_metadata'
 REFS_CONTAINER = '__rune_references'
 PARENT_PROP = '__rune_parent'
 RUNE_OBJ_MAPS = '__rune_object_maps'
+_CHECK_STORED = object()
 
 
 def _replaceable(prop):
@@ -297,20 +299,25 @@ class BaseMetaDataMixin:
             raise ValueError('Not allowed metadata provided: '
                              f'{prop_keys - allowed}')
 
-    def _init_meta(self, allowed_meta: set[str]) -> None:
-        '''Validate populated metadata and initialize missing allowed slots.
+    def _check_populated_meta(self, allowed_meta: Iterable[str]) -> set[str]:
+        '''Check the populated metadata and return the permitted tags without adding slots.
 
         None-valued slots can record permissions from an earlier field use;
         they are unset metadata and do not restrict reuse in another field.
         '''
         allowed_meta = self._merged_allowed_meta(allowed_meta)
-        meta = self.__dict__.setdefault(META_CONTAINER, {})
-        current_meta = set(meta.keys())
+        meta = self._get_meta_container()
         populated_meta = {name for name, value in meta.items() if value is not None}
         if not populated_meta.issubset(allowed_meta):
             raise ValueError(f'Allowed meta {allowed_meta} differs from the '
                              f'currently populated metadata: {populated_meta}')
-        meta |= {k: None for k in allowed_meta - current_meta}
+        return allowed_meta
+
+    def _init_meta(self, allowed_meta: Iterable[str]) -> None:
+        '''Validate populated metadata and initialize missing allowed slots.'''
+        allowed = self._check_populated_meta(allowed_meta)
+        meta = self.__dict__.setdefault(META_CONTAINER, {})
+        meta |= {k: None for k in allowed - meta.keys()}
 
     @classmethod
     @cache
@@ -562,21 +569,64 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
         '''Keep field structure validation while decoding individual Rune values.'''
         allowed = set(allowed_meta)
 
-        def decode(value: Any) -> Any:
+        def decode(value: Any, info: ValidationInfo) -> Any:
+            if info.context is _CHECK_STORED and isinstance(value, cls):
+                return value
             return cls._deserialize_scalar(rune_unwrap_proxy(value), allowed)
 
         return _RuneValueValidator(cls, PlainValidator(decode, json_schema_input_type=dict))
 
 
 @dataclass(frozen=True)
+class _MetadataRule:
+    '''The native value factory and permissions declared by a generated field.'''
+
+    value_type: type
+    allowed_meta: frozenset[str]
+
+    def matches(self, value: Any) -> bool:
+        if issubclass(self.value_type, Enum):
+            return isinstance(value, _EnumWrapper) and isinstance(value.enum_instance, self.value_type)
+        return isinstance(value, self.value_type)
+
+    def check_metadata(self, value: BaseMetaDataMixin) -> None:
+        '''Validate an inline wrapper without changing its metadata permissions.'''
+        value._check_populated_meta(self.allowed_meta)
+
+    def convert(self, value: Any, previous: Any = None) -> Any:
+        '''Convert only native input. Explicit wrappers supply all their own metadata.'''
+        if value is None or isinstance(value, BaseReference):
+            return value
+        if self.matches(value):
+            value._init_meta(self.allowed_meta)
+            return value
+        try:
+            wrapped = self.value_type._from_native(value)
+        except (ValueError, InvalidOperation, OverflowError):
+            # A malformed date, number or enum remains visible to validate_attribs.
+            return value
+        if wrapped is value:
+            return value
+        wrapped._init_meta(self.allowed_meta)
+        if '@scheme' in self.allowed_meta and self.matches(previous):
+            wrapped.set_meta(scheme=previous.get_meta('scheme'))
+        return wrapped
+
+
+@dataclass(frozen=True)
 class _RuneValueValidator:
-    '''Decode individual models or enums while Pydantic validates the field structure.'''
+    '''Expose the generated field decoder and any native metadata conversion rule.'''
 
     value_type: type
     decoder: PlainValidator | WrapValidator
+    rule: _MetadataRule | None = None
 
     def __get_pydantic_core_schema__(self, source_type: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
         '''Require the declared type to occur in the completed field annotation.'''
+        if issubclass(self.value_type, BasicTypeMetaDataMixin):
+            # Keep primitive decoding outside field constraints. A pending
+            # reference cannot be checked for e.g. decimal places until bound.
+            return self.decoder.__get_pydantic_core_schema__(source_type, handler)
         annotated, matched = self._annotate_values(source_type)
         if not matched:
             field = f'field {handler.field_name!r}' if handler.field_name else 'the annotation'
@@ -642,28 +692,38 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
         return res
 
     @classmethod
+    def _from_native(cls, value, base_types=None):
+        # Another wrapper can supply a compatible primitive, e.g. IntWithMeta for a number.
+        if isinstance(value, base_types or cls._INPUT_TYPES) and not isinstance(value, cls):
+            return cls(value)  # type: ignore
+        return value
+
+    @classmethod
     def deserialize(cls, obj, handler, base_types, allowed_meta: set[str]):
         '''method used as pydantic `validator`'''
         obj = rune_unwrap_proxy(obj)
         if obj is None:
             return handler(None)
-        if isinstance(obj, Reference):
+        if isinstance(obj, (Reference, UnresolvedReference)):
             return obj
+        if isinstance(obj, BaseReference):
+            raise PydanticCustomError('rune_reference', 'Unbound Rune reference')
         if isinstance(obj, list):
-            identity = lambda x: x
+            def identity(value):
+                return value
+
             processed = [cls.deserialize(item, identity, base_types, allowed_meta) for item in obj]
             processed = handler(processed)
             return obj.with_values(processed) if isinstance(obj, _ReferenceList) else processed
-        model = obj
-        if isinstance(obj, base_types) and not isinstance(obj, cls):
-            model = cls(obj)  # type: ignore
-        elif isinstance(obj, dict):
+        if isinstance(obj, dict):
             if ref := cls._create_unresolved_ref(obj):
                 return ref
             data = obj['@data']
             metadata = {k: v for k, v in obj.items() if k != '@data'}
             model = cls(data, **metadata)  # type: ignore
             model._register_keys(metadata)
+        else:
+            model = cls._from_native(obj, base_types)
         if cls.meta_checks_enabled():
             model._init_meta(allowed_meta)  # pylint: disable=protected-access
         return handler(model)
@@ -681,10 +741,14 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
     def validator(cls, allowed_meta: tuple[str]):
         '''default validator for the specific class'''
         allowed = set(allowed_meta)
-        return WrapValidator(partial(cls.deserialize,
-                                     base_types=cls._INPUT_TYPES,
-                                     allowed_meta=allowed),
-                             json_schema_input_type=cls._JSON_OUTPUT)
+
+        def decode(value: Any, handler: ValidatorFunctionWrapHandler, info: ValidationInfo) -> Any:
+            if info.context is _CHECK_STORED:
+                return handler(value)
+            return cls.deserialize(value, handler, cls._INPUT_TYPES, allowed)
+
+        return _RuneValueValidator(cls, WrapValidator(decode, json_schema_input_type=cls._JSON_OUTPUT),
+                                   _MetadataRule(cls, frozenset(allowed)))
 
 
 class _DateTimeCopyMixin:
@@ -864,15 +928,17 @@ class EnumWithMetaMixin:
         return cls._deserialize_scalar(obj, allowed_meta)
 
     @classmethod
+    def _from_native(cls, value):
+        if isinstance(value, (str, cls)):
+            return _EnumWrapper(cls(value))  # type: ignore
+        return value
+
+    @classmethod
     def _deserialize_scalar(cls, obj, allowed_meta: set[str]):
         '''Decode one unwrapped enum value, preserving existing wrappers and references.'''
         if isinstance(obj, Reference):
             return obj
-        if isinstance(obj, _EnumWrapper) and isinstance(obj.enum_instance, cls):
-            model = obj
-        elif isinstance(obj, (str, cls)):
-            model = _EnumWrapper(cls(obj))  # type: ignore
-        elif isinstance(obj, dict):
+        if isinstance(obj, dict):
             # pylint: disable=protected-access
             if ref := _EnumWrapper._create_unresolved_ref(obj):
                 return ref
@@ -882,6 +948,8 @@ class EnumWithMetaMixin:
             model.set_meta(check_allowed=False, **metadata)
             model._register_keys(metadata)  # pylint: disable=protected-access
         else:
+            model = cls._from_native(obj)
+        if not isinstance(model, _EnumWrapper) or not isinstance(model.enum_instance, cls):
             raise PydanticCustomError(
                 'rune_enum_type',
                 'Expected {enum_type}, its string value or a Rune metadata object',
@@ -904,10 +972,16 @@ class EnumWithMetaMixin:
         '''Decode each enum while retaining the field's list and nullable schemas.'''
         allowed = set(allowed_meta)
 
-        def decode(value: Any, _handler: ValidatorFunctionWrapHandler) -> Any:
+        def decode(value: Any, _handler: ValidatorFunctionWrapHandler, info: ValidationInfo) -> Any:
+            if info.context is _CHECK_STORED:
+                if isinstance(value, _EnumWrapper) and isinstance(value.enum_instance, cls):
+                    return value
+                raise PydanticCustomError('rune_enum_type', 'Expected stored {enum_type} wrapper',
+                                          {'enum_type': cls.__name__})
             return cls._deserialize_scalar(rune_unwrap_proxy(value), allowed)
 
         # WrapValidator retains the enum serializer used by serialise() for scalar fields.
-        return _RuneValueValidator(cls, WrapValidator(decode, json_schema_input_type=str | dict))
+        return _RuneValueValidator(cls, WrapValidator(decode, json_schema_input_type=str | dict),
+                                   _MetadataRule(cls, frozenset(allowed)))
 
 # EOF

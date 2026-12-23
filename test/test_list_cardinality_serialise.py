@@ -4,6 +4,7 @@ The generator places the serializer around the whole list, so `serialise`
 receives all items in a single call. The corresponding field validation
 tests are in test_list_cardinality_with_meta.py.
 '''
+import copy
 import json
 from enum import Enum
 from typing import Annotated, ClassVar, Optional
@@ -14,6 +15,7 @@ from pydantic_core import PydanticSerializationError
 
 from rune.runtime.base_data_class import BaseDataClass
 from rune.runtime.cow import rune_cow, rune_unwrap
+from rune.runtime.func_proxy import rune_finalize_return
 from rune.runtime.metadata import (
     BaseReference,
     EnumWithMetaMixin,
@@ -22,7 +24,9 @@ from rune.runtime.metadata import (
     StrWithMeta,
     UnresolvedReference,
 )
+from rune.runtime.metadata_list import _MetadataList
 from rune.runtime.object_builder import ObjectBuilder
+from rune.runtime.reference_list import _ReferenceList
 from rune.runtime.utils import rune_add_to_list, rune_sorted
 
 NS = 'test_list_cardinality_serialise'
@@ -100,6 +104,47 @@ class NestedHolder(BaseDataClass):
     parties: list[Annotated[Party, Party.serializer(), Party.validator(('@key:external',))]]
 
 
+class Combined(BaseDataClass):
+    '''Generated string list with id, reference and scheme metadata.'''
+    model_config = ConfigDict(defer_build=True)
+    codes: Annotated[
+        Optional[list[StrWithMeta | BaseReference | None]],
+        StrWithMeta.serializer(),
+        StrWithMeta.validator(('@ref', '@ref:external', '@key', '@key:external', '@scheme'))
+    ] = Field(None, description='')
+    _KEY_REF_CONSTRAINTS = {
+        'codes': {'@ref', '@ref:external', '@key', '@key:external'}
+    }
+
+
+COMBINED_CODES = [
+    {'@key:external': 'eur', '@scheme': 'ISO-4217', '@data': 'EUR'},
+    {'@ref:external': 'eur'},
+    {'@scheme': 'ISO-4217', '@data': 'GBP'},
+]
+
+
+@pytest.mark.parametrize('cow', [False, True])
+def test_combined_scheme_and_reference_append(cow):
+    source = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    assert json.loads(source.rune_serialize())['codes'] == COMBINED_CODES
+    model = rune_cow(source) if cow else source
+    model.codes.append('USD')
+    result = rune_finalize_return(model)
+    assert isinstance(result.codes[-1], StrWithMeta)
+    written = result.rune_serialize()
+    assert json.loads(written)['codes'] == COMBINED_CODES + [{'@data': 'USD'}]
+    for current in (result, Combined.model_validate_json(written)):
+        assert current.codes[0] is current.codes[1]
+        assert current.codes[1].get_meta('scheme') == 'ISO-4217'
+        assert current.get_object_by_key('eur', KeyType.EXTERNAL) is current.codes[0]
+        assert all(value.get_rune_parent() is current for value in current.codes)
+    if cow:
+        assert source.codes[0] is source.codes[1]
+        assert source.codes[0].get_rune_parent() is source
+        assert json.loads(source.rune_serialize())['codes'] == COMBINED_CODES
+
+
 class BasicReferenceHolder(BaseDataClass):
     '''Primitive and enum lists use the same reference bookkeeping as objects.'''
     names: Annotated[list[StrWithMeta | BaseReference], StrWithMeta.serializer(), StrWithMeta.validator(('@key', '@key:external', '@ref', '@ref:external'))] = Field(default_factory=list)
@@ -108,6 +153,199 @@ class BasicReferenceHolder(BaseDataClass):
         'names': {'@ref', '@ref:external'},
         'colours': {'@ref', '@ref:external'},
     }
+
+
+@pytest.mark.parametrize('cls, field', [(Holder, 'names'), (Combined, 'codes')])
+def test_metadata_list_mutations_and_copy(cls, field):
+    model = cls(**{field: [{'@data': 'a', '@scheme': 'old'}]})
+    values = getattr(model, field)
+    assert type(values) is (_ReferenceList if cls is Combined else _MetadataList)
+    values[-1] = 'b'
+    assert values[0].get_meta('scheme') == 'old'
+    values.insert(0, 'c')
+    values.append('d')
+    values.extend(iter(['e', None]))
+    values += ['f']
+    assert values == ['c', 'b', 'd', 'e', None, 'f']
+    values[1:2] = ['g']
+    assert all(v.get_meta('scheme') is None for v in values if v is not None)
+    explicit = StrWithMeta('h', scheme='new')
+    values[0] = explicit
+    assert values[0] is explicit
+    values[0] = StrWithMeta('i')
+    assert values[0].get_meta('scheme') is None
+    values.extend(values)
+    assert len(values) == 12 and values[0] is values[6]
+    for item in values:
+        if item is not None:
+            assert isinstance(item, StrWithMeta) and item.get_rune_parent() is model
+    for other in (values[:], values.copy(), copy.copy(values), values * 2,
+                  values + ['j'], ['j'] + values, copy.deepcopy(values)):
+        assert type(other) is type(values)
+        other.append('k')
+        assert all(item is None or isinstance(item, StrWithMeta) for item in other)
+    assert len(values) == 12
+    assert model.validate_model() == []
+
+
+def test_metadata_defaults_revalidation_and_list_assignment():
+    class Defaults(BaseDataClass):
+        names: Annotated[list[StrWithMeta], StrWithMeta.validator(('@scheme',))] = Field(
+            default_factory=lambda: ['factory'])
+        ordinary: list[str] = Field(default_factory=list)
+        nested: list[Annotated[StrWithMeta, StrWithMeta.validator(('@scheme',))] | None] = Field(
+            default_factory=list)
+
+    model = Defaults()
+    assert type(model.ordinary) is list
+    assert isinstance(model.names[0], StrWithMeta)
+    model.nested.extend(['inner', None])
+    assert isinstance(model.nested[0], StrWithMeta) and model.nested[1] is None
+    validated = Defaults.model_validate(model)
+    assert validated.names is not model.names
+    assert validated.names[0] is model.names[0]
+    assert validated.names[0].get_rune_parent() is model
+    validated.names.append('after')
+    assert validated.names[-1].get_rune_parent() is validated
+    assert model.names == ['factory']
+    model.ordinary = model.names
+    assert type(model.ordinary) is list
+    source = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    model.names = source.codes[2:]
+    assert type(model.names) is _MetadataList and model.names[0] is source.codes[2]
+    assert source.codes[2].get_rune_parent() is source
+    with pytest.raises(ValueError, match='not allowed'):
+        model.names = source.codes[1:2]
+    with pytest.raises(ValueError, match='not allowed'):
+        model.names.append(Reference(source.codes[0]))
+    with pytest.raises(ValueError, match='populated metadata'):
+        model.names = source.codes[:1]
+    assert model.names == ['GBP']
+
+
+@pytest.mark.parametrize('cow_source', [False, True])
+@pytest.mark.parametrize('cow_destination', [False, True])
+def test_add_reference_batch_preserves_occurrences(cow_source, cow_destination):
+    origin = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    destination = Combined(codes=[])
+    model = rune_cow(destination) if cow_destination else destination
+    source = rune_cow(origin) if cow_source else origin
+    rune_add_to_list(model.codes, source.codes)
+    result = rune_finalize_return(model)
+    assert result.codes[0] is result.codes[1] is origin.codes[0]
+    assert result.codes is not origin.codes
+    assert origin.codes[0].get_rune_parent() is origin
+    assert json.loads(result.rune_serialize())['codes'] == COMBINED_CODES
+    if cow_destination:
+        assert destination.codes == []
+
+
+@pytest.mark.parametrize('bulk', [False, True])
+def test_cow_incoming_reference_binds_to_detached_target(bulk):
+    source = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    draft = rune_cow(source)
+    incoming = draft.codes[1:2] if bulk else Reference(draft.codes[0])
+    rune_add_to_list(draft.codes, incoming)
+    result = rune_finalize_return(draft)
+    assert result.codes[-1] is result.codes[0] is result.codes[1]
+    assert result.codes[0] is not source.codes[0]
+    assert result.resolve_ref_key('codes', -1) == 'eur'
+    assert len(source.codes) == 3
+
+
+def test_cow_self_extension_uses_the_detached_list():
+    source = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    draft = rune_cow(source)
+    rune_add_to_list(draft.codes, draft.codes)
+    result = rune_finalize_return(draft)
+    assert result.codes[0] is result.codes[1] is result.codes[3] is result.codes[4]
+    assert result.codes[2] is result.codes[5]
+    assert all(item.get_rune_parent() is result for item in result.codes)
+    assert len(source.codes) == 3
+    assert result.codes[0] is not source.codes[0]
+    assert result.resolve_ref_key('codes', 3) is None
+    assert result.resolve_ref_key('codes', 4) == 'eur'
+
+
+def test_combined_reference_replacement_and_atomic_batch_permissions():
+    model = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    target = model.codes[0]
+    model.codes[1] = 'CAD'
+    assert model.codes[1].serialise_meta() == {}
+    assert model.resolve_ref_key('codes', 1) is None
+    model.codes[1] = Reference(target)
+    model.codes.extend([target, Reference(target)])
+    assert model.codes[3] is model.codes[4] is target
+    assert model.resolve_ref_key('codes', 3) is None
+    assert model.resolve_ref_key('codes', 4) == 'eur'
+    before = model.rune_serialize()
+    new = StrWithMeta('new')
+    with pytest.raises(ValueError, match='populated metadata'):
+        model.codes[1:] = [new, Reference(target), StrWithMeta('bad', key_scoped='no')]
+    assert new.get_rune_parent() is None
+    with pytest.raises(TypeError, match='Incompatible types'):
+        model.codes.extend(['new', Reference(Party(name='bad'))])
+    assert model.rune_serialize() == before
+    model.codes[1:3] = model.codes[3:]
+    assert model.codes[1] is model.codes[2] is target
+    assert model.resolve_ref_key('codes', 1) is None
+    assert model.resolve_ref_key('codes', 2) == 'eur'
+
+
+def test_combined_default_factory_and_staged_references():
+    model = BasicReferenceHolder()
+    model.names.append('X')
+    model.colours += ['Blue', Colour.RED]
+    assert isinstance(model.names[0], StrWithMeta)
+    assert model.colours[0].enum_instance is Colour.BLUE
+    assert model.colours[1].enum_instance is Colour.RED
+    assert json.loads(model.rune_serialize())['names'] == [{'@data': 'X'}]
+    combined = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    combined.codes.append(UnresolvedReference({'@ref:external': 'eur'}))
+    combined.resolve_references()
+    assert combined.codes[-1] is combined.codes[0]
+    assert combined.resolve_ref_key('codes', -1) == 'eur'
+
+
+@pytest.mark.parametrize('token', [BaseReference(), UnresolvedReference({'@ref': 'missing'})])
+def test_stored_tokens_cannot_pass_through_reference_union(token):
+    model = Combined(codes=['X'])
+    model.codes.append(token)
+    with pytest.raises(ValidationError) as error:
+        model.validate_attribs(strict=False)
+    assert [e['loc'] for e in error.value.errors()] == [('codes', 1)]
+    assert model.codes[1] is token
+
+
+def test_invalid_stored_item_reports_one_error_across_reference_union():
+    model = Combined(codes=['X'])
+    model.codes.append(42)
+    error, = model.validate_attribs(raise_exc=False)
+    assert [(e['loc'], e['type']) for e in error.errors()] == [(('codes', 1), 'rune_metadata_type')]
+
+
+def test_bare_reference_marker_is_also_invalid_on_input():
+    with pytest.raises(ValidationError, match='Unbound Rune reference'):
+        Combined(codes=[BaseReference()])
+
+
+def test_scalar_reference_replacement_does_not_inherit_target_scheme():
+    class Single(BaseDataClass):
+        code: Annotated[StrWithMeta | BaseReference, StrWithMeta.serializer(),
+                        StrWithMeta.validator(('@scheme', '@ref:external'))]
+        _KEY_REF_CONSTRAINTS = {'code': {'@ref:external'}}
+
+    owner = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    model = Single(code='inline')
+    model.code = Reference(owner.codes[0])
+    with pytest.raises(ValueError, match='populated metadata'):
+        model.code = StrWithMeta('bad', key='forbidden')
+    assert model.resolve_ref_key('code') == 'eur'
+    assert model.code is owner.codes[0]
+    model.code = 'USD'
+    assert model.resolve_ref_key('code') is None
+    assert json.loads(model.rune_serialize())['code'] == {'@data': 'USD'}
+    assert owner.codes[0].get_rune_parent() is owner
 
 
 @pytest.mark.parametrize('attribute, value', [
@@ -297,6 +535,39 @@ def test_list_reference_checks_target_type_and_permissions():
         Holder(refs=[Reference(OtherParty())])
     with pytest.raises(ValidationError, match='not allowed'):
         InternalHolder(refs=[Reference(Party(name='A'), 'p1')])
+    with pytest.raises(ValidationError, match='not allowed for parties'):
+        Holder(parties=[Reference(Party(name='A'), 'p1')])
+    with pytest.raises(ValidationError, match='not allowed for parties'):
+        Holder(parties=[{'@ref:external': 'p1'}])
+
+
+@pytest.mark.parametrize('load', ['constructor', 'builder', 'validate'])
+def test_transferred_references_require_destination_permissions(load):
+    party = Party(name='A')
+    source = Holder(refs=[Reference(party, 'p1')])
+    with pytest.raises(ValidationError, match='not allowed for parties'):
+        if load == 'constructor':
+            Holder(parties=source.refs)
+        elif load == 'builder':
+            ObjectBuilder(Holder, parties=source.refs).to_model()
+        else:
+            Holder.model_validate({'parties': source.refs})
+    assert source.refs[0] is party
+    assert party.get_rune_parent() is None
+    assert json.loads(source.rune_serialize())['refs'] == [{'@ref:external': 'p1'}]
+
+
+@pytest.mark.parametrize('cow', [False, True])
+def test_primitive_field_cannot_silently_strip_transferred_references(cow):
+    class Plain(BaseDataClass):
+        codes: list[str]
+
+    source = Combined.rune_deserialize({'codes': COMBINED_CODES})
+    values = rune_cow(source).codes if cow else source.codes
+    with pytest.raises(ValidationError, match='not allowed for codes'):
+        Plain(codes=values)
+    assert Plain(codes=values[:1]).codes == ['EUR']
+    assert json.loads(source.rune_serialize())['codes'] == COMBINED_CODES
 
 
 def test_reference_list_mutations_preserve_occurrence_metadata():
@@ -576,6 +847,28 @@ def test_cow_target_edit_preserves_reference_occurrence():
     assert rune_unwrap(draft).refs[0].name == 'B'
     assert rune_unwrap(draft).refs[0] is rune_unwrap(draft).parties[0]
     assert json.loads(rune_unwrap(draft).rune_serialize())['refs'] == [{'@ref:external': 'p1'}]
+
+
+def test_cow_inline_edit_and_reverse_keep_canonical_reference_target():
+    party = Party(name='A')
+    source = Holder(refs=[party, Reference(party, 'p1')])
+    draft = rune_cow(source)
+    draft.refs[0].name = 'B'
+    draft.refs.reverse()
+    result = rune_finalize_return(draft)
+    assert result.refs[0] is result.refs[1]
+    assert result.refs[1].name == 'B'
+    assert result.resolve_ref_key('refs', 0) == 'p1'
+    assert result.resolve_ref_key('refs', 1) is None
+    assert source.refs[0] is source.refs[1] is party
+    assert source.resolve_ref_key('refs', 1) == 'p1'
+    assert party.name == 'A'
+
+    incoming = Party(name='C')
+    draft.refs.append(incoming)
+    draft.refs[-1].name = 'D'
+    assert incoming.name == 'C'
+    assert rune_finalize_return(draft).refs[-1].name == 'D'
 
 
 @pytest.mark.parametrize('attribute, value', [('names', 'A'), ('colours', 'Red')])

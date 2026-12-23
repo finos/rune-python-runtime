@@ -12,12 +12,13 @@ from rune.runtime.func_proxy import (
 )
 from rune.runtime.utils import (
     rune_add_to_list,
-    rune_any_elements,
     rune_all_elements,
+    rune_any_elements,
     rune_check_cardinality,
     rune_check_one_of,
     rune_flatten_list,
     rune_get_only_element,
+    rune_resolve_attr,
     rune_sorted,
     rune_unwrap_proxy,
 )
@@ -67,11 +68,42 @@ def test_rune_unwrap_proxy_propagates_hook_errors():
         rune_unwrap_proxy(BrokenProxy())
 
 
+def test_generated_add_optional():
+    def AddOptional(x):
+        self = inspect.currentframe()
+        out = rune_cow([])
+        rune_add_to_list(out, rune_resolve_attr(self, 'x'))
+        return out
+
+    assert rune_unwrap(AddOptional('a')) == ['a']
+    assert rune_unwrap(AddOptional(None)) == []
+
+
+@pytest.mark.parametrize('initial', [[], ['existing']])
+@pytest.mark.parametrize('cow', [False, True])
+def test_rune_add_to_list_skips_only_absent_scalars(initial, cow):
+    source = initial.copy()
+    values = rune_cow(source) if cow else source
+    rune_add_to_list(values, None)
+    assert rune_unwrap_proxy(values) is source
+    rune_add_to_list(values, [])
+    assert list(values) == initial
+    for value in (0, False, ''):
+        rune_add_to_list(values, value)
+        assert values[-1] is value
+    rune_add_to_list(values, ['a', None])
+    values.append(None)
+    assert list(values) == initial + [0, False, '', 'a', None, None]
+    if cow:
+        assert source == initial
+
+
 @pytest.mark.parametrize('destination', [None, (), {}])
-def test_rune_add_to_list_rejects_invalid_destinations_with_type_error(destination):
+@pytest.mark.parametrize('value', [1, None])
+def test_rune_add_to_list_rejects_invalid_destinations_with_type_error(destination, value):
     '''Generated add operations report an invalid destination as a type error.'''
     with pytest.raises(TypeError, match='rune_add_to_list'):
-        rune_add_to_list(destination, 1)
+        rune_add_to_list(destination, value)
 
 
 @pytest.mark.parametrize('make_values', [list, tuple, iter, rune_cow])
@@ -246,6 +278,8 @@ def test_rune_check_one_of_treats_empty_cow_list_as_absent_in_frame():
     frame = inspect.currentframe()
 
     assert frame is not None
+    assert frame.f_locals["items"] is items
+    assert frame.f_locals["label"] == label
     assert rune_check_one_of(frame, "items", "label") is True
 
 

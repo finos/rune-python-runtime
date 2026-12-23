@@ -9,7 +9,18 @@ from contextlib import contextmanager
 from decimal import Decimal
 from enum import Enum
 from functools import cache
-from typing import Any, ForwardRef, Literal, Self, cast, get_args
+from types import UnionType
+from typing import (
+    Annotated,
+    Any,
+    ForwardRef,
+    Literal,
+    Self,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+)
 
 from pydantic import (
     BaseModel,
@@ -24,9 +35,11 @@ from pydantic import (
     model_validator,
 )
 from pydantic.main import IncEx
+from pydantic_core import ErrorType, InitErrorDetails, PydanticCustomError  # type: ignore
 
 from rune.runtime.conditions import ConditionViolationError, get_conditions
 from rune.runtime.metadata import (
+    _CHECK_STORED,
     REFS_CONTAINER,
     RUNE_OBJ_MAPS,
     BaseMetaDataMixin,
@@ -34,8 +47,10 @@ from rune.runtime.metadata import (
     ComplexTypeMetaDataMixin,
     Reference,
     UnresolvedReference,
-    _EnumWrapper,
+    _MetadataRule,
+    _RuneValueValidator,
 )
+from rune.runtime.metadata_list import _MetadataList
 from rune.runtime.reference_list import _ReferenceList
 from rune.runtime.utils import rune_unwrap_proxy
 
@@ -65,6 +80,42 @@ def _annotation_contains(annotation: Any, base_types: tuple[type, ...], *, unkno
     return any(_annotation_contains(arg, base_types, unknown=unknown) for arg in get_args(annotation))
 
 
+def _metadata_annotation(annotation: Any, metadata) -> tuple[bool, _MetadataRule | None]:
+    '''Find the validator around the field or its item, through optional/reference unions.'''
+    is_list = False
+    while origin := get_origin(annotation):
+        args = get_args(annotation)
+        if origin is Annotated:
+            metadata = (*metadata, *args[1:])
+            annotation = args[0]
+        elif origin is list and args:
+            is_list = True
+            annotation = args[0]
+        elif origin in (UnionType, Union):
+            members = [arg for arg in args if arg not in (type(None), BaseReference)]
+            if len(members) != 1:
+                break
+            annotation = members[0]
+        else:
+            break
+    rule = next((marker.rule for marker in metadata
+                 if isinstance(marker, _RuneValueValidator) and marker.rule is not None), None)
+    return is_list, rule
+
+
+def _allows_none(annotation: Any, *, item: bool = False) -> bool:
+    '''Distinguish a nullable list from a list of nullable items.'''
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin is Annotated:
+        return _allows_none(args[0], item=item)
+    if origin in (UnionType, Union):
+        return any(_allows_none(member, item=item) for member in args)
+    if item and origin is list:
+        return _allows_none(args[0])
+    return not item and annotation is type(None)
+
+
 class _RuneModelMeta(type(BaseModel)):
     '''Distinguish explicit Python calls from Pydantic's nested wire validation.'''
     def __call__(cls, *args, **kwargs):
@@ -90,6 +141,17 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
 
     @classmethod
     @cache
+    def _metadata_rules(cls) -> tuple[dict[str, _MetadataRule], dict[str, _MetadataRule]]:
+        '''Separate scalar and list conversions after deferred annotations have resolved.'''
+        scalars, lists = {}, {}
+        for name, field in cls.model_fields.items():
+            is_list, rule = _metadata_annotation(field.annotation, field.metadata)
+            if rule is not None:
+                (lists if is_list else scalars)[name] = rule
+        return scalars, lists
+
+    @classmethod
+    @cache
     def _reference_fields(cls) -> tuple[str, ...]:
         '''Cache fields that declare reference permissions or reference tokens.'''
         return tuple(name for name, field in cls.model_fields.items()
@@ -110,6 +172,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                       _types_namespace: Mapping[str, Any] | None = None) -> bool | None:
         '''Invalidate field caches when deferred annotations or constraints change.'''
         cls._reference_fields.cache_clear()
+        cls._metadata_rules.cache_clear()
         cls._containment_fields.cache_clear()
         cls._reference_constraints.cache_clear()
         cls._choice_option_class.cache_clear()
@@ -118,49 +181,61 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                                      _types_namespace=_types_namespace)
 
     def __setattr__(self, name: str, value: Any) -> None:
+        old = self.__dict__.get(name)
         if isinstance(value, Reference):
             self._bind_property_to(name, value)
         else:
-            reference_list = self._prepare_reference_list(name, value, copy_existing=True)
-            if reference_list is not None:
-                value = reference_list
-            # replace reference with an object
-            if name in self._get_rune_refs_container():
+            refs = self._get_rune_refs_container()
+            scalars, _ = type(self)._metadata_rules()
+            rule = scalars.get(name)
+            if rule is not None:
+                previous = None if name in refs else old
+                value = rule.convert(value, previous)
+            elif isinstance(value, (MutableSequence, tuple)):
+                # Augmented assignment writes the already-mutated list back.
+                if isinstance(value, _MetadataList) and value is old:
+                    self.__pydantic_fields_set__.add(name)
+                    return
+                value = self._prepare_list(name, value)
+            # Only clear an old binding once the replacement has been prepared.
+            if name in refs:
                 self._remove_rune_ref(name)
-                if isinstance(self.__dict__[name], _EnumWrapper):
-                    self.__dict__[name] = _EnumWrapper()  # type: ignore
-            # if the value is an enum, pass it to the EnumWrapper
-            if (isinstance(self.__dict__[name], _EnumWrapper)
-                    and not isinstance(value, _EnumWrapper)):
-                value = _EnumWrapper(value)
-            # if the value is a "model", register as rune_parent
-            if isinstance(value, BaseMetaDataMixin):
+            # A reused primitive wrapper can still belong to its source.
+            if (isinstance(value, BaseMetaDataMixin)
+                    and (rule is None or value.get_rune_parent() is None)):
                 value._set_rune_parent(self)  # type: ignore
             super().__setattr__(name, value)
-            if reference_list is not None:
-                for index, child in enumerate(reference_list):
-                    if (reference_list.reference_at(index) is None
-                            and isinstance(child, BaseMetaDataMixin)):
-                        child._set_rune_parent(self)
-                self._resolve_references(ignore_dangling=True, recurse=False)
-
-    def _prepare_reference_list(self, name: str, value: Any,
-                                 *, copy_existing: bool = False) -> _ReferenceList | None:
-        '''Prepare reference lists, copying existing storage when taking ownership.'''
-        value = rune_unwrap_proxy(value)
+        if isinstance(old, _MetadataList) and old._owner is self and old is not value:
+            old._owner = None
         if isinstance(value, _ReferenceList):
-            if value.has_references():
-                for child, reference in value.reference_items():
-                    self._check_reference(name, child, reference[1], child, already_bound=True)
-            return value.copy() if copy_existing else value
-        if not isinstance(value, (MutableSequence, tuple)):
-            return None
-        constraints = self._reference_constraints(name)
-        if (any(tag.startswith('@ref') for tag in constraints)
-                or any(isinstance(item, (Reference, UnresolvedReference)) for item in value)):
-            # A newly created wrapper already owns its storage.
-            return self._prepare_reference_list(name, _ReferenceList(value))
-        return None
+            self._resolve_references(ignore_dangling=True, recurse=False)
+
+    def __delattr__(self, name: str) -> None:
+        old = self.__dict__.get(name)
+        super().__delattr__(name)
+        if isinstance(old, _MetadataList) and old._owner is self:
+            old._owner = None
+
+    def _prepare_list(self, name: str, value: Any, *, validated: bool = False) -> Any:
+        '''Take ownership of list storage using the destination field's rules.'''
+        items = rune_unwrap_proxy(value)
+        _, lists = type(self)._metadata_rules()
+        rule = lists.get(name)
+        if any(tag.startswith('@ref') for tag in self._reference_constraints(name)):
+            container = _ReferenceList
+        elif rule is not None:
+            container = _MetadataList
+        elif ((isinstance(items, _ReferenceList) and items.has_references())
+              or any(isinstance(item, BaseReference) for item in items)):
+            # A transferred occurrence must still pass this field's permissions.
+            container = _ReferenceList
+        else:
+            return list(items) if isinstance(items, _MetadataList) else value
+        # Pydantic converted the inline values already, except for defaults
+        # that bypass field validation. Install the rule for future mutations.
+        result = container(items, owner=self, field=name, converter=None if validated else rule)
+        result._converter = rule
+        return result
 
     def _contained_values(self):
         '''Yield containment children, skipping scalar and list reference edges.'''
@@ -253,7 +328,8 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                 pending = any(isinstance(child, (Reference, UnresolvedReference)) for child in value)
                 if not value.has_references() and not pending and info.include is None and info.exclude is None:
                     continue
-                self._prepare_reference_list(name, value)
+                for child, reference in value.reference_items():
+                    self._check_reference(name, child, reference[1], child, already_bound=True)
                 indices = self._serialized_list_indices(name, len(value), info)
                 selected = set(indices)
                 list_fields[name] = (value, indices)
@@ -425,6 +501,9 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
     def _deserialize_rune_model(cls, data: Any,
                                 handler: ModelWrapValidatorHandler[Self], info: ValidationInfo) -> Self:
         '''Decode choices, validate fields, and initialize parents, keys, and references.'''
+        if info.context is _CHECK_STORED:
+            # Run the field schemas without constructing a second Rune graph.
+            return handler(data)
         if info.mode == 'json' and not _JSON_INPUT.get():
             # TypeAdapter.validate_json also needs to mark nested Python revalidation.
             with _rune_json_input():
@@ -445,17 +524,22 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
         # Pydantic may replace a list during revalidation. Keep occurrence
         # metadata before wiring parents so reference targets are not reparented.
         source = data if isinstance(data, (dict, BaseDataClass)) else cls._unwrap_cow_validation_input(data)
-        if isinstance(source, dict) and cls._containment_fields():
-            original_lists = ((name, value) for name, value in source.items()
-                              if name in obj_state and isinstance(value, _ReferenceList))
+        if isinstance(source, dict):
+            original_lists = ((name, rune_unwrap_proxy(value)) for name, value in source.items()
+                              if name in obj_state and isinstance(value, MutableSequence))
         elif isinstance(source, BaseDataClass):
             original_lists = ((name, source.__dict__.get(name)) for name in cls._reference_fields())
         else:
             original_lists = ()
         for name, original in original_lists:
             if isinstance(original, _ReferenceList):
-                obj_state[name] = obj._prepare_reference_list(
-                    name, original.with_values(getattr(obj, name)))
+                # Even a plain list[str] schema can accept the exposed targets
+                # and silently discard all evidence of reference occurrences.
+                if name not in cls._reference_fields():
+                    if original.has_references():
+                        raise ValueError(f'Reference not allowed for {name}')
+                    continue
+                obj_state[name] = original.with_values(getattr(obj, name))
         if (isinstance(source, BaseDataClass)
                 and (original_refs := source._get_rune_refs_container())):
             obj_state[REFS_CONTAINER] = dict(original_refs)
@@ -484,10 +568,15 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
         if not self.get_rune_parent() and RUNE_OBJ_MAPS not in state:
             state[RUNE_OBJ_MAPS] = {}
 
-        for name in type(self)._reference_fields():
-            values = self._prepare_reference_list(name, getattr(self, name))
-            if values is not None:
-                state[name] = values
+        _, lists = type(self)._metadata_rules()
+        # A list transferred into a containment-only field can still carry
+        # reference occurrences. Apply the destination rules before adoption.
+        for name in dict.fromkeys((*type(self)._reference_fields(), *lists, *type(self)._containment_fields())):
+            values = getattr(self, name)
+            if isinstance(values, (MutableSequence, tuple)):
+                validated = (original is not None or name in self.model_fields_set
+                             or type(self).model_fields[name].validate_default)
+                state[name] = self._prepare_list(name, values, validated=bool(validated))
         if not type(self)._containment_fields():
             return
         original_children = {id(child) for child in original._contained_values()} if original else set()
@@ -495,7 +584,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             if isinstance(child, BaseMetaDataMixin):
                 # Field validators can retain existing instances on revalidation.
                 # Do not move those shared children out of the original graph.
-                if id(child) in original_children:
+                if id(child) in original_children or child.get_rune_parent() is self:
                     continue
                 child._set_rune_parent(self)  # pylint: disable=protected-access
 
@@ -761,6 +850,57 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
         finally:
             self.enable_meta_checks()
 
+    def _stored_metadata_errors(self, path: tuple, active: set[int]) -> Generator[InitErrorDetails, None, None]:
+        '''Inspect retained containment children even when a field decoder returns them as-is.'''
+        if id(self) in active:
+            return
+        active.add(id(self))
+        scalars, lists = type(self)._metadata_rules()
+        refs = self._get_rune_refs_container()
+        for name in type(self)._containment_fields():
+            if name in refs:
+                continue
+            value = self.__dict__.get(name)
+            if name in lists and not isinstance(value, list):
+                if value is not None or (path and not _allows_none(type(self).model_fields[name].annotation)):
+                    yield InitErrorDetails(type='list_type', loc=(*path, name), input=value)
+                continue
+            if isinstance(value, (list, tuple)) and name not in scalars:
+                items = enumerate(value)
+                rule = lists.get(name)
+            else:
+                items = ((None, value),)
+                rule = scalars.get(name)
+            for index, item in items:
+                # The top-level schema checks nullability. Retained children
+                # bypass their own schema during parent validation.
+                if item is None and (not path or rule is None or
+                                     _allows_none(type(self).model_fields[name].annotation, item=index is not None)):
+                    continue
+                if (index is not None and isinstance(value, _ReferenceList)
+                        and index < len(value._references) and value.reference_at(index)):
+                    continue
+                loc = (*path, name) if index is None else (*path, name, index)
+                if isinstance(item, BaseReference):
+                    error = PydanticCustomError('rune_reference', 'Unbound Rune reference')
+                elif rule is not None and not rule.matches(item):
+                    enum = issubclass(rule.value_type, Enum)
+                    error = PydanticCustomError('rune_enum_type' if enum else 'rune_metadata_type',
+                                                'Expected stored {value_type} wrapper',
+                                                {'value_type': rule.value_type.__name__})
+                elif rule is not None:
+                    try:
+                        rule.check_metadata(item)  # type: ignore
+                    except ValueError as exc:
+                        yield InitErrorDetails(type='value_error', loc=loc, input=item, ctx={'error': exc})
+                    continue
+                else:
+                    if isinstance(item, BaseDataClass):
+                        yield from item._stored_metadata_errors(loc, active)
+                    continue
+                yield InitErrorDetails(type=error, loc=loc, input=item)
+        active.remove(id(self))
+
     def validate_attribs(self,
                          raise_exc: bool = True,
                          strict: bool = True) -> list:
@@ -769,13 +909,35 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             thrown if a validation or condition is violated or if a list with
             all encountered violations should be returned instead.
         '''
+        errors = list(self._stored_metadata_errors((), set()))
         try:
-            self.model_validate(self, strict=strict)
-        except ValidationError as validation_error:
-            if raise_exc:
-                raise
-            return [validation_error]
-        return []
+            self.model_validate(self, strict=strict, context=_CHECK_STORED)
+        except ValidationError as exc:
+            if not errors:
+                if raise_exc:
+                    raise
+                return [exc]
+            # A malformed wrapper can also fail its schema. Keep the precise
+            # storage error once while retaining failures on unrelated fields.
+            stored = {error['loc'] for error in errors}  # type: ignore
+            for detail in exc.errors(include_url=False):
+                loc = detail['loc']
+                # Unions add a branch label below the failing item.
+                if any(loc[:n] in stored for n in range(1, len(loc) + 1)):
+                    continue
+                kind = detail['type']
+                line = InitErrorDetails(type=kind, loc=loc, input=detail['input'])
+                if kind not in get_args(ErrorType):
+                    line['type'] = PydanticCustomError(kind, detail['msg'], detail.get('ctx'))  # type: ignore
+                elif 'ctx' in detail:
+                    line['ctx'] = detail['ctx']
+                errors.append(line)
+        if not errors:
+            return []
+        validation_error = ValidationError.from_exception_data(type(self).__name__, errors)
+        if raise_exc:
+            raise validation_error
+        return [validation_error]
 
     def validate_conditions(self,
                             recursively: bool = True,

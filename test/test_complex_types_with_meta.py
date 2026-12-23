@@ -2,17 +2,129 @@
 # SPDX-License-Identifier: Apache-2.0
 
 '''complex types tests'''
+import json
 from collections.abc import Callable
 from decimal import Decimal
-import json
-from typing_extensions import Annotated
+from typing import Annotated
+
 import pytest
 from pydantic import ConfigDict, Field, ValidationError
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.metadata import BaseReference, Reference
+from rune.runtime.metadata import BaseReference, KeyType, Reference, StrWithMeta
 from rune.runtime.object_builder import ObjectBuilder
 from rune.runtime.reference_list import _ReferenceList
+
+
+class CodeChild(BaseDataClass):
+    _ALLOWED_METADATA = {'@key'}
+    code: Annotated[StrWithMeta, StrWithMeta.serializer(), StrWithMeta.validator(('@scheme',))]
+    codes: Annotated[list[StrWithMeta], StrWithMeta.serializer(), StrWithMeta.validator(('@scheme',))]
+
+
+class CodeParent(BaseDataClass):
+    child: Annotated[CodeChild, CodeChild.serializer(), CodeChild.validator(('@key',))]
+    children: Annotated[list[CodeChild | BaseReference], CodeChild.serializer(),
+                        CodeChild.validator(('@key', '@ref'))]
+    _KEY_REF_CONSTRAINTS = {'children': {'@ref'}}
+
+
+@pytest.mark.parametrize('strict', [True, False])
+def test_retained_children_report_stored_paths_without_mutating_graph(strict):
+    model = CodeParent.rune_deserialize({
+        'child': {'@key': 'c', 'code': 'X', 'codes': []},
+        'children': [{'@ref': 'c'}, {'code': 'Y', 'codes': ['a', 'b']}],
+    })
+    child, other = model.children
+    registry = model._get_object_map(KeyType.INTERNAL)
+    child.__dict__['code'] = 'raw'
+    list.__setitem__(other.codes, 1, 'raw')
+    errors = model.validate_model(raise_exc=False, strict=strict)
+    assert len(errors) == 1
+    expected = [('child', 'code'), ('children', 1, 'codes', 1)]
+    assert [e['loc'] for e in errors[0].errors()] == expected
+    with pytest.raises(ValidationError) as failure:
+        model.rune_serialize(strict=strict)
+    assert [e['loc'] for e in failure.value.errors()] == expected
+    assert model._get_object_map(KeyType.INTERNAL) is registry
+    assert registry['c'] is model.child is model.children[0] is child
+    assert child.get_rune_parent() is other.get_rune_parent() is model
+    assert other.codes[0].get_rune_parent() is other
+    assert type(child.code) is type(other.codes[1]) is str
+
+
+@pytest.mark.parametrize('strict', [True, False])
+def test_retained_children_reject_invalid_metadata_list_shapes(strict):
+    model = CodeParent(child=CodeChild(code='X', codes=[]),
+                       children=[CodeChild(code='Y', codes=[])])
+    model.child.codes = 'scalar'
+    model.children[0].codes = {'@data': 'also a scalar'}
+    for validate in (model.validate_attribs, model.rune_serialize):
+        with pytest.raises(ValidationError) as failure:
+            validate(strict=strict)
+        assert [(e['loc'], e['type']) for e in failure.value.errors()] == [
+            (('child', 'codes'), 'list_type'),
+            (('children', 0, 'codes'), 'list_type'),
+        ]
+
+
+def test_retained_children_respect_list_and_item_nullability():
+    class OptionalCodes(CodeChild):
+        codes: Annotated[list[StrWithMeta | None] | None, StrWithMeta.serializer(),
+                         StrWithMeta.validator(('@scheme',))] = None
+
+    model = CodeParent(child=CodeChild(code='X', codes=[]),
+                       children=[CodeChild(code='Y', codes=[]),
+                                 OptionalCodes(code='Z'), OptionalCodes(code='W', codes=[None])])
+    model.child.codes = None
+    model.children[0].codes.append(None)
+    error, = model.validate_attribs(raise_exc=False)
+    assert [e['loc'] for e in error.errors()] == [('child', 'codes'), ('children', 0, 'codes', 0)]
+    assert model.children[0].codes == [None]
+
+
+def test_stored_and_schema_errors_are_reported_together():
+    class Record(CodeChild):
+        count: int
+        other: Annotated[CodeChild, CodeChild.validator()]
+
+    model = Record(code='X', codes=[], count=1, other=CodeChild(code='Y', codes=[]))
+    model.code = 42
+    model.count = 'wrong'
+    model.other = 42
+    error, = model.validate_model(raise_exc=False)
+    expected = {
+        ('code',): 'rune_metadata_type',
+        ('count',): 'int_type',
+        ('other',): 'Input Validation Error',
+    }
+    assert error.error_count() == len(expected)
+    assert {e['loc']: e['type'] for e in error.errors()} == expected
+    with pytest.raises(ValidationError) as failure:
+        model.validate_attribs()
+    assert failure.value.errors() == error.errors()
+
+
+def test_stored_validation_skips_external_reference_edges():
+    target = CodeChild(code='X', codes=[])
+    model = CodeParent(child=CodeChild(code='Y', codes=[]), children=[Reference(target)])
+    target.__dict__['code'] = 'raw'
+    assert model.validate_attribs() == []
+    assert target.get_rune_parent() is None
+
+
+def test_stored_validation_guards_containment_cycles():
+    class Node(BaseDataClass):
+        child: Annotated[BaseDataClass | None, BaseDataClass.validator()] = None
+        code: Annotated[StrWithMeta, StrWithMeta.validator(('@scheme',))]
+
+    node = Node(code='ok')
+    node.__dict__['child'] = node
+    assert node.validate_attribs() == []
+    node.__dict__['code'] = 'raw'
+    error, = node.validate_attribs(raise_exc=False)
+    assert [detail['loc'] for detail in error.errors()] == [('code',)]
+    assert node.child is node
 
 
 class CashFlow(BaseDataClass):
@@ -169,7 +281,7 @@ def test_optional_complex_type_retains_metadata(load_model):
     })
     assert isinstance(model.loan, CashFlow)
     assert model.loan.currency == 'EUR'
-    assert model.loan.amount == Decimal('100')
+    assert model.loan.amount == Decimal(100)
     assert model.loan.get_meta('key') == 'loan-1'
 
 
@@ -192,7 +304,7 @@ def test_optional_complex_list_accepts_values(load_model, values):
     for loan in model.loans:
         assert isinstance(loan, CashFlow)
         assert loan.currency == 'EUR'
-        assert loan.amount == Decimal('100')
+        assert loan.amount == Decimal(100)
 
 
 def test_complex_list_rejects_none_elements(load_model):

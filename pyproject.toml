@@ -21,7 +21,8 @@ optional-dependencies.dev = [
     "pytest-mock>=3.14.1",
     "types-python-dateutil>=2.9.0.20250809",
     "licenseheaders>=0.8.8",
-    "pre-commit>=3.0.0"
+    "pre-commit>=3.0.0",
+    "ruff==0.17.8"
 ]
 description = "Runtime support for Python models and functions generated from Rune DSL"
 readme = "README.md"
@@ -67,3 +68,10 @@ version_file = "src/rune/runtime/version.py"
 pythonpath = [
     ".",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# These fixtures reproduce generated Optional annotations (UP045) and
+# Pydantic private metadata defaults that must remain instance attributes (RUF012).
+"test/test_basic_types_with_meta.py" = ["UP045"]
+"test/test_complex_types_with_meta.py" = ["RUF012"]
+"test/test_list_cardinality_serialise.py" = ["RUF012", "UP045"]

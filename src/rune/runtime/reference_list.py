@@ -2,16 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 '''List storage that keeps reference metadata with each occurrence.'''
-import copy
 import operator
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any, Self, SupportsIndex
+
+from rune.runtime.metadata_list import _MetadataList
 
 if TYPE_CHECKING:
     from rune.runtime.metadata import KeyType
 
 
-class _ReferenceList(list):
+class _ReferenceList(_MetadataList):
     '''Expose targets as list items while retaining their reference key/type.
 
     Bare items inserted into the list are inline occurrences. Resolved references
@@ -19,24 +20,27 @@ class _ReferenceList(list):
     normal reference-resolution lifecycle.
     '''
 
-    def __init__(self, values: Iterable[Any] = ()) -> None:
-        super().__init__(values)
-        self._references: list[tuple[str, KeyType] | None]
-        if isinstance(values, _ReferenceList):
-            self._references = values._references.copy()
-        else:
-            entries = [self._entry(value) for value in self]
-            super().__setitem__(slice(None), [value for value, _ in entries])
-            self._references = [reference for _, reference in entries]
+    def __init__(self, values: Iterable[Any] | None = None, **kwargs) -> None:
+        self._references: list[tuple[str, KeyType] | None] = []
+        super().__init__(values, **kwargs)
 
-    @staticmethod
-    def _entry(value: Any) -> tuple[Any, tuple[str, 'KeyType'] | None]:
+    def _entry(self, value: Any, reference=None, previous=None) -> tuple[Any, tuple[str, 'KeyType'] | None]:
         # Metadata imports this collection; defer the reverse import until use.
-        from rune.runtime.metadata import Reference
+        from rune.runtime.metadata import BaseReference, Reference, UnresolvedReference
 
         if isinstance(value, Reference):
-            return value.target, (value.target_key, value.key_type)
-        return value, None
+            reference = (value.target_key, value.key_type)
+            value = value.target
+        if reference is not None:
+            if self._owner is not None:
+                self._owner._check_reference(self._field, value, reference[1], value, already_bound=True)
+            return value, reference
+        if isinstance(value, BaseReference):
+            if (self._owner is not None and isinstance(value, UnresolvedReference)
+                    and value.key_type.rune_ref_tag not in self._owner._reference_constraints(self._field)):
+                raise ValueError(f'Ref of type {value.key_type} not allowed for {self._field}')
+            return value, None
+        return self._inline(value, previous), None
 
     def reference_at(self, index: int) -> tuple[str, 'KeyType'] | None:
         '''Return the reference recorded for one occurrence, if any.'''
@@ -62,12 +66,13 @@ class _ReferenceList(list):
 
     def bind(self, index: int, target: Any, key: str, key_type: 'KeyType') -> None:
         '''Replace a reference token with its target without losing its key.'''
-        super().__setitem__(index, target)
+        list.__setitem__(self, index, target)
         self._references[index] = (key, key_type)
 
     def with_values(self, values: Iterable[Any]) -> Self:
         '''Keep occurrence metadata when validation replaces the item values.'''
-        result = type(self)(values)
+        result = type(self)(converter=self._converter)
+        list.extend(result, values)
         if len(result) != len(self):
             raise ValueError('Validation changed the length of a reference list')
         result._references = self._references.copy()
@@ -76,19 +81,28 @@ class _ReferenceList(list):
     def __getitem__(self, index):
         result = super().__getitem__(index)
         if isinstance(index, slice):
-            result = type(self)(result)
-            result._references = self._references[index]
+            result._references = self._references[index]  # type: ignore
         return result
 
     def __setitem__(self, index, value) -> None:
         if isinstance(index, slice):
-            value = type(self)(value)
-            super().__setitem__(index, value)
-            self._references[index] = value._references
+            value = self._transfer(value)
+            if isinstance(value, _ReferenceList):
+                entries = [self._entry(item, ref) for item, ref in zip(value, value._references)]
+            else:
+                entries = [self._entry(item) for item in value]
+            items = [item for item, _ in entries]
+            references = [ref for _, ref in entries]
+            with self._adopting(items, references):
+                list.__setitem__(self, index, items)
+                self._references[index] = references
         else:
-            value, reference = self._entry(value)
-            super().__setitem__(index, value)
-            self._references[index] = reference
+            index = operator.index(index)
+            previous = self[index] if self.reference_at(index) is None else None
+            value, reference = self._entry(value, previous=previous)
+            with self._adopting((value,), (reference,)):
+                list.__setitem__(self, index, value)
+                self._references[index] = reference
 
     def __delitem__(self, index) -> None:
         super().__delitem__(index)
@@ -97,21 +111,17 @@ class _ReferenceList(list):
     def append(self, value: Any) -> None:
         '''Append an inline value or reference occurrence.'''
         value, reference = self._entry(value)
-        super().append(value)
-        self._references.append(reference)
-
-    def extend(self, values: Iterable[Any]) -> None:
-        '''Append occurrences, preserving metadata from another reference list.'''
-        values = type(self)(values)
-        super().extend(values)
-        self._references.extend(values._references)
+        with self._adopting((value,), (reference,)):
+            list.append(self, value)
+            self._references.append(reference)
 
     def insert(self, index: SupportsIndex, value: Any) -> None:
         '''Insert an inline value or reference occurrence.'''
         index = operator.index(index)
         value, reference = self._entry(value)
-        super().insert(index, value)
-        self._references.insert(index, reference)
+        with self._adopting((value,), (reference,)):
+            list.insert(self, index, value)
+            self._references.insert(index, reference)
 
     def pop(self, index: SupportsIndex = -1) -> Any:
         '''Remove and return a target as a bare value.'''
@@ -137,7 +147,7 @@ class _ReferenceList(list):
             if value is not None:
                 values.append(value)
                 references.append(reference)
-        super().__setitem__(slice(None), values)
+        list.__setitem__(self, slice(None), values)
         self._references = references
 
     def reverse(self) -> None:
@@ -150,39 +160,12 @@ class _ReferenceList(list):
         entries = list(zip(self, self._references))
         entries.sort(key=lambda entry: key(entry[0]) if key is not None else entry[0],
                      reverse=reverse)
-        super().__setitem__(slice(None), [value for value, _ in entries])
+        list.__setitem__(self, slice(None), [value for value, _ in entries])
         self._references[:] = [ref for _, ref in entries]
 
-    def copy(self) -> Self:
-        '''Copy the collection without copying its target objects.'''
-        return self[:]  # type: ignore
-
-    def __copy__(self) -> Self:
-        return self.copy()
-
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
-        result = type(self)()
-        memo[id(self)] = result
-        list.extend(result, (copy.deepcopy(value, memo) for value in self))
+        result = super().__deepcopy__(memo)
         result._references = self._references.copy()
-        return result
-
-    def __iadd__(self, values: Iterable[Any]) -> Self:
-        self.extend(values)
-        return self
-
-    def __add__(self, values: list) -> Self:
-        if not isinstance(values, list):
-            return NotImplemented
-        result = self.copy()
-        result.extend(values)
-        return result
-
-    def __radd__(self, values: list) -> Self:
-        if not isinstance(values, list):
-            return NotImplemented
-        result = type(self)(values)
-        result.extend(self)
         return result
 
     def __imul__(self, count: SupportsIndex) -> Self:
@@ -190,10 +173,3 @@ class _ReferenceList(list):
         super().__imul__(count)
         self._references *= count
         return self
-
-    def __mul__(self, count: SupportsIndex) -> Self:
-        result = self.copy()
-        result *= count
-        return result
-
-    __rmul__ = __mul__
