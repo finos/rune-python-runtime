@@ -14,15 +14,15 @@ from pydantic import Field, PrivateAttr
 
 from rune.runtime.base_data_class import BaseDataClass
 from rune.runtime.metadata import (
-    BaseReference,
-    EnumWithMetaMixin,
     KeyType,
     StrWithMeta,
+    _BaseReference,
+    _EnumWithMetaMixin,
     _EnumWrapper,
 )
 
 
-class Color(EnumWithMetaMixin, Enum):
+class Color(_EnumWithMetaMixin, Enum):
     '''test enum with metadata support'''
     RED = 'RED'
     BLUE = 'BLUE'
@@ -30,19 +30,19 @@ class Color(EnumWithMetaMixin, Enum):
 
 
 # ---------------------------------------------------------------------------
-# EnumWithMetaMixin.deserialize
+# _EnumWithMetaMixin._deserialize
 # ---------------------------------------------------------------------------
 
 def test_enum_deserialize_list_does_not_raise():
     '''The public enum factory still accepts a list of values.'''
-    result = Color.deserialize(['RED', 'BLUE'], allowed_meta=set())
+    result = Color._deserialize(['RED', 'BLUE'], allowed_meta=set())
     assert isinstance(result, list)
     assert len(result) == 2
 
 
 def test_enum_deserialize_list_elements_wrapped():
     '''each element in the returned list must be an _EnumWrapper'''
-    result = Color.deserialize(['RED', 'GREEN'], allowed_meta=set())
+    result = Color._deserialize(['RED', 'GREEN'], allowed_meta=set())
     assert all(isinstance(item, _EnumWrapper) for item in result)
     assert result[0] == Color.RED
     assert result[1] == Color.GREEN
@@ -50,7 +50,7 @@ def test_enum_deserialize_list_elements_wrapped():
 
 def test_enum_deserialize_list_single_element():
     '''single-element list works correctly'''
-    result = Color.deserialize(['BLUE'], allowed_meta=set())
+    result = Color._deserialize(['BLUE'], allowed_meta=set())
     assert isinstance(result, list)
     assert len(result) == 1
     assert result[0] == Color.BLUE
@@ -58,32 +58,32 @@ def test_enum_deserialize_list_single_element():
 
 def test_enum_deserialize_empty_list():
     '''empty list returns an empty list without error'''
-    result = Color.deserialize([], allowed_meta=set())
+    result = Color._deserialize([], allowed_meta=set())
     assert result == []
 
 
 def test_enum_deserialize_scalar_still_works():
     '''scalar string input is unaffected by the fix'''
-    result = Color.deserialize('RED', allowed_meta=set())
+    result = Color._deserialize('RED', allowed_meta=set())
     assert isinstance(result, _EnumWrapper)
     assert result == Color.RED
 
 
 def test_enum_deserialize_dict_still_works():
     '''dict input (with @data key) is unaffected by the fix'''
-    result = Color.deserialize({'@data': 'BLUE'}, allowed_meta=set())
+    result = Color._deserialize({'@data': 'BLUE'}, allowed_meta=set())
     assert isinstance(result, _EnumWrapper)
     assert result == Color.BLUE
 
 
 # ---------------------------------------------------------------------------
-# BasicTypeMetaDataMixin.deserialize
+# _BasicTypeMetaDataMixin._deserialize
 # ---------------------------------------------------------------------------
 
 def test_strwithmeta_deserialize_list_does_not_raise():
-    '''StrWithMeta.deserialize must not raise when obj is a list'''
+    '''StrWithMeta._deserialize must not raise when obj is a list'''
     handler = lambda x: x  # identity handler; Pydantic provides this in practice
-    result = StrWithMeta.deserialize(
+    result = StrWithMeta._deserialize(
         [{'@data': 'alpha'}, {'@data': 'beta'}],
         handler=handler,
         base_types=StrWithMeta._INPUT_TYPES,
@@ -96,7 +96,7 @@ def test_strwithmeta_deserialize_list_does_not_raise():
 def test_strwithmeta_deserialize_list_elements_deserialized():
     '''each element in the list must be a StrWithMeta after deserialization'''
     handler = lambda x: x
-    result = StrWithMeta.deserialize(
+    result = StrWithMeta._deserialize(
         [{'@data': 'hello'}, {'@data': 'world'}],
         handler=handler,
         base_types=StrWithMeta._INPUT_TYPES,
@@ -110,7 +110,7 @@ def test_strwithmeta_deserialize_list_elements_deserialized():
 def test_strwithmeta_deserialize_scalar_still_works():
     '''scalar string input is unaffected by the fix'''
     handler = lambda x: x
-    result = StrWithMeta.deserialize(
+    result = StrWithMeta._deserialize(
         'EUR',
         handler=handler,
         base_types=StrWithMeta._INPUT_TYPES,
@@ -131,8 +131,8 @@ class SimpleItem(BaseDataClass):
 
 class SimpleHolder(BaseDataClass):
     '''Generated-style fields for multi-valued and single-valued items.'''
-    items: Annotated[list[SimpleItem | None] | None, SimpleItem.serializer(), SimpleItem.validator()] = None
-    item: Annotated[SimpleItem | None, SimpleItem.serializer(), SimpleItem.validator()] = None
+    items: Annotated[list[SimpleItem | None] | None, SimpleItem._serializer(), SimpleItem._validator()] = None
+    item: Annotated[SimpleItem | None, SimpleItem._serializer(), SimpleItem._validator()] = None
 
 
 def test_complex_deserialize_list_does_not_raise():
@@ -166,10 +166,10 @@ def test_complex_deserialize_scalar_dict_still_works():
 
 class Codes(BaseDataClass):
     '''Both field types can own keyed strings. Only refs allows references.'''
-    values: Annotated[list[StrWithMeta], StrWithMeta.serializer(),
-                      StrWithMeta.validator(('@scheme', '@key:external'))] = Field(default_factory=list)
-    refs: Annotated[list[StrWithMeta | BaseReference], StrWithMeta.serializer(),
-                    StrWithMeta.validator(('@scheme', '@key:external', '@ref:external'))] = Field(default_factory=list)
+    values: Annotated[list[StrWithMeta], StrWithMeta._serializer(),
+                      StrWithMeta._validator(('@scheme', '@key:external'))] = Field(default_factory=list)
+    refs: Annotated[list[StrWithMeta | _BaseReference], StrWithMeta._serializer(),
+                    StrWithMeta._validator(('@scheme', '@key:external', '@ref:external'))] = Field(default_factory=list)
     _KEY_REF_CONSTRAINTS = PrivateAttr(default={'refs': {'@ref:external'}})
 
 
@@ -210,13 +210,13 @@ def test_duplicate_key_failure_is_atomic(field, operation):
     with pytest.raises(KeyError):
         model.get_object_by_key('usd', KeyType.EXTERNAL)
     for value, key in [(valid, 'usd'), (duplicate, 'eur')]:
-        assert value.get_rune_parent() is None
+        assert value._get_rune_parent() is None
         assert value.get_object_by_key(key, KeyType.EXTERNAL) is value
 
 
 def test_batch_conflict_rolls_back_parent_registry_and_fields_set():
     class Root(BaseDataClass):
-        codes: Annotated[Codes, Codes.validator()]
+        codes: Annotated[Codes, Codes._validator()]
 
     root = Root(codes=Codes())
     first, second = _keyed('USD', 'k'), _keyed('GBP', 'k')
@@ -240,7 +240,7 @@ def test_replaced_list_cannot_register_keys(field, operation):
     else:
         delattr(model, field)
     old.append(_keyed('USD', 'usd'))
-    assert old[0].get_rune_parent() is None
+    assert old[0]._get_rune_parent() is None
     with pytest.raises(KeyError):
         model.get_object_by_key('usd', KeyType.EXTERNAL)
     assert getattr(model, field, []) == []
@@ -253,7 +253,7 @@ def test_failed_extended_slice_does_not_keep_new_children(field):
     item = _keyed('USD', 'usd')
     with pytest.raises(ValueError, match='extended slice'):
         codes[::2] = [item]
-    assert item.get_rune_parent() is None
+    assert item._get_rune_parent() is None
     assert codes == ['a', 'b', 'c']
     with pytest.raises(KeyError):
         model.get_object_by_key('usd', KeyType.EXTERNAL)
@@ -272,7 +272,7 @@ def test_nonempty_metadata_lists_can_be_unpickled():
         values = getattr(restored, field)
         values.append('USD')
         assert isinstance(values[-1], StrWithMeta)
-        assert values[-1].get_rune_parent() is restored
+        assert values[-1]._get_rune_parent() is restored
         assert json.loads(restored.rune_serialize())[field] == [*data[field], {'@data': 'USD'}]
     assert model.model_dump(mode='json') == data
 

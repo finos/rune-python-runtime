@@ -1,0 +1,74 @@
+namespace runecontract.model
+version "1.0.0"
+
+enum RoleEnum:
+    Buyer
+    Seller
+
+type Party:
+    [metadata key]
+    name string (1..1)
+        [metadata scheme]
+    previousTrade Trade (0..1)
+    role RoleEnum (0..1)
+        [metadata scheme]
+
+type Dealer extends Party:
+    desk string (1..1)
+
+type Cash:
+    units int (1..1)
+
+type Shares:
+    units int (1..1)
+
+choice Asset:
+    Cash
+    Shares
+
+type Bond:
+    units int (1..1)
+
+choice Payment:
+    Asset
+    Bond
+
+type Trade:
+    parties Party (1..*)
+    buyer Party (0..1)
+        [metadata reference]
+    agents Party (0..*)
+        [metadata reference]
+    payment Payment (0..1)
+    tags string (1..*)
+
+    condition RequiredTag:
+        tags contains "active"
+
+    condition ForbiddenTags:
+        tags disjoint ["closed", "cancelled"]
+
+func CashAmounts:
+    inputs: assets Asset (0..*)
+    output: result int (0..*)
+    set result: assets as Cash -> units
+
+func Adjust:
+    [codeImplementation]
+    inputs: amount int (1..1)
+    output: result int (1..1)
+
+func AdjustCash:
+    inputs: cash Cash (1..1)
+    output: result Cash (1..1)
+    condition Positive: cash -> units > 0
+    set result: cash
+    set result -> units: Adjust(cash -> units)
+    post-condition StillPositive: result -> units > 0
+
+func BookTrade:
+    inputs: party Party (1..1)
+    output: result Trade (1..1)
+    add result -> parties: party
+    set result -> buyer: party as-key
+    add result -> tags: "active"

@@ -37,26 +37,28 @@ from pydantic import (
 from pydantic.main import IncEx
 from pydantic_core import ErrorType, InitErrorDetails, PydanticCustomError  # type: ignore
 
-from rune.runtime.conditions import ConditionViolationError, get_conditions
+from rune.runtime.conditions import ConditionViolationError, _get_conditions
 from rune.runtime.metadata import (
     _CHECK_STORED,
-    REFS_CONTAINER,
-    RUNE_OBJ_MAPS,
-    BaseMetaDataMixin,
-    BaseReference,
-    ComplexTypeMetaDataMixin,
+    _REFS_CONTAINER,
+    _RUNE_OBJ_MAPS,
     Reference,
-    UnresolvedReference,
+    _BaseMetaDataMixin,
+    _BaseReference,
+    _ComplexTypeMetaDataMixin,
     _MetadataRule,
     _RuneValueValidator,
+    _UnresolvedReference,
 )
 from rune.runtime.metadata_list import _MetadataList
 from rune.runtime.reference_list import _ReferenceList
-from rune.runtime.utils import rune_unwrap_proxy
+from rune.runtime.utils import _rune_unwrap_proxy
 
-logger = logging.getLogger(__name__)
+__all__ = ['BaseDataClass']
 
-ROOT_CONTAINER = '__rune_root_metadata'
+_logger = logging.getLogger(__name__)
+
+_ROOT_CONTAINER = '__rune_root_metadata'
 _LIST_INDICES = TypeAdapter(list[int])
 _JSON_INPUT = contextvars.ContextVar('rune_json_input', default=False)
 
@@ -92,14 +94,14 @@ def _metadata_annotation(annotation: Any, metadata) -> tuple[bool, _MetadataRule
             is_list = True
             annotation = args[0]
         elif origin in (UnionType, Union):
-            members = [arg for arg in args if arg not in (type(None), BaseReference)]
+            members = [arg for arg in args if arg not in (type(None), _BaseReference)]
             if len(members) != 1:
                 break
             annotation = members[0]
         else:
             break
-    rule = next((marker.rule for marker in metadata
-                 if isinstance(marker, _RuneValueValidator) and marker.rule is not None), None)
+    rule = next((marker._rule for marker in metadata
+                 if isinstance(marker, _RuneValueValidator) and marker._rule is not None), None)
     return is_list, rule
 
 
@@ -125,7 +127,7 @@ class _RuneModelMeta(type(BaseModel)):
             return super().__call__(*args, **kwargs)
 
 
-class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMeta):
+class BaseDataClass(BaseModel, _ComplexTypeMetaDataMixin, metaclass=_RuneModelMeta):
     ''' A base class for all cdm generated classes. It is derived from
         `pydantic.BaseModel` which provides type checking at object creation
         for all cdm classes. It provides as well the `validate_model`,
@@ -156,14 +158,14 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
         '''Cache fields that declare reference permissions or reference tokens.'''
         return tuple(name for name, field in cls.model_fields.items()
                      if any(tag.startswith('@ref') for tag in cls._reference_constraints(name))
-                     or _annotation_contains(field.annotation, (BaseReference,), unknown=True))
+                     or _annotation_contains(field.annotation, (_BaseReference,), unknown=True))
 
     @classmethod
     @cache
     def _containment_fields(cls) -> tuple[str, ...]:
         '''Skip primitive-only fields during parent wiring and graph traversal.'''
         return tuple(name for name, field in cls.model_fields.items()
-                     if _annotation_contains(field.annotation, (BaseMetaDataMixin, BaseReference, Enum),
+                     if _annotation_contains(field.annotation, (_BaseMetaDataMixin, _BaseReference, Enum),
                                              unknown=True))
 
     @classmethod
@@ -190,7 +192,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             rule = scalars.get(name)
             if rule is not None:
                 previous = None if name in refs else old
-                value = rule.convert(value, previous)
+                value = rule._convert(value, previous)
             elif isinstance(value, (MutableSequence, tuple)):
                 # Augmented assignment writes the already-mutated list back.
                 if isinstance(value, _MetadataList) and value is old:
@@ -201,8 +203,8 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             if name in refs:
                 self._remove_rune_ref(name)
             # A reused primitive wrapper can still belong to its source.
-            if (isinstance(value, BaseMetaDataMixin)
-                    and (rule is None or value.get_rune_parent() is None)):
+            if (isinstance(value, _BaseMetaDataMixin)
+                    and (rule is None or value._get_rune_parent() is None)):
                 value._set_rune_parent(self)  # type: ignore
             super().__setattr__(name, value)
         if isinstance(old, _MetadataList) and old._owner is self and old is not value:
@@ -218,15 +220,15 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
 
     def _prepare_list(self, name: str, value: Any, *, validated: bool = False) -> Any:
         '''Take ownership of list storage using the destination field's rules.'''
-        items = rune_unwrap_proxy(value)
+        items = _rune_unwrap_proxy(value)
         _, lists = type(self)._metadata_rules()
         rule = lists.get(name)
         if any(tag.startswith('@ref') for tag in self._reference_constraints(name)):
             container = _ReferenceList
         elif rule is not None:
             container = _MetadataList
-        elif ((isinstance(items, _ReferenceList) and items.has_references())
-              or any(isinstance(item, BaseReference) for item in items)):
+        elif ((isinstance(items, _ReferenceList) and items._has_references())
+              or any(isinstance(item, _BaseReference) for item in items)):
             # A transferred occurrence must still pass this field's permissions.
             container = _ReferenceList
         else:
@@ -245,7 +247,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                 continue
             value = self.__dict__.get(name)
             if isinstance(value, _ReferenceList):
-                yield from value.contained_values()
+                yield from value._contained_values()
             elif isinstance(value, (MutableSequence, tuple)):
                 yield from value
             else:
@@ -287,7 +289,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
         if isinstance(data, BaseDataClass):
             return data
 
-        data = rune_unwrap_proxy(data)
+        data = _rune_unwrap_proxy(data)
         if isinstance(data, BaseDataClass):
             return {
                 name: getattr(data, name)
@@ -306,7 +308,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
         '''Serialize fields, replace references, flatten choices, and add root metadata.'''
         refs = self._get_rune_refs_container()
         reference_fields = type(self)._reference_fields()
-        root_metadata = self.__dict__.get(ROOT_CONTAINER)
+        root_metadata = self.__dict__.get(_ROOT_CONTAINER)
         if not refs and not reference_fields:
             result = serializer(self)
             if self._is_rune_choice():
@@ -325,15 +327,15 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                 continue
             value = getattr(self, name)
             if isinstance(value, _ReferenceList):
-                pending = any(isinstance(child, (Reference, UnresolvedReference)) for child in value)
-                if not value.has_references() and not pending and info.include is None and info.exclude is None:
+                pending = any(isinstance(child, (Reference, _UnresolvedReference)) for child in value)
+                if not value._has_references() and not pending and info.include is None and info.exclude is None:
                     continue
-                for child, reference in value.reference_items():
+                for child, reference in value._reference_items():
                     self._check_reference(name, child, reference[1], child, already_bound=True)
                 indices = self._serialized_list_indices(name, len(value), info)
                 selected = set(indices)
                 list_fields[name] = (value, indices)
-                updates[name] = [None if index not in selected or value.reference_at(index) else child
+                updates[name] = [None if index not in selected or value._reference_at(index) else child
                                  for index, child in enumerate(value)]
                 pending = (value[index] for index in indices)
             else:
@@ -341,7 +343,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                 if name in refs and isinstance(value, BaseDataClass):
                     # Avoid traversing the target before replacing it with @ref.
                     updates[name] = type(value).model_construct()
-            if any(isinstance(child, (Reference, UnresolvedReference)) for child in pending):
+            if any(isinstance(child, (Reference, _UnresolvedReference)) for child in pending):
                 raise ValueError(f'Unbound reference in {name!r}; '
                                  'call resolve_references() before serialization')
 
@@ -363,7 +365,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             if len(written) == len(values):
                 written = [written[index] for index in indices]
             for position, index in enumerate(indices):
-                if reference := values.reference_at(index):
+                if reference := values._reference_at(index):
                     key, key_type = reference
                     written[position] = {key_type.rune_ref_tag: key}
             res[output_name] = written
@@ -483,7 +485,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                 return {'@type': tags[0]} | option
             return {'@type': tags[0], '@data': option}
 
-        value = rune_unwrap_proxy(self.__dict__[name])
+        value = _rune_unwrap_proxy(self.__dict__[name])
         if isinstance(value, BaseDataClass) and type(value) is not option_class:
             raise ValueError(f'Choice option {name} must be exactly {option_class._fqrtn()}')
         if option_class._is_rune_choice():
@@ -525,7 +527,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
         # metadata before wiring parents so reference targets are not reparented.
         source = data if isinstance(data, (dict, BaseDataClass)) else cls._unwrap_cow_validation_input(data)
         if isinstance(source, dict):
-            original_lists = ((name, rune_unwrap_proxy(value)) for name, value in source.items()
+            original_lists = ((name, _rune_unwrap_proxy(value)) for name, value in source.items()
                               if name in obj_state and isinstance(value, MutableSequence))
         elif isinstance(source, BaseDataClass):
             original_lists = ((name, source.__dict__.get(name)) for name in cls._reference_fields())
@@ -536,17 +538,17 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                 # Even a plain list[str] schema can accept the exposed targets
                 # and silently discard all evidence of reference occurrences.
                 if name not in cls._reference_fields():
-                    if original.has_references():
+                    if original._has_references():
                         raise ValueError(f'Reference not allowed for {name}')
                     continue
-                obj_state[name] = original.with_values(getattr(obj, name))
+                obj_state[name] = original._with_values(getattr(obj, name))
         if (isinstance(source, BaseDataClass)
                 and (original_refs := source._get_rune_refs_container())):
-            obj_state[REFS_CONTAINER] = dict(original_refs)
+            obj_state[_REFS_CONTAINER] = dict(original_refs)
         if isinstance(source, BaseDataClass) and source is not obj:
-            obj_state[RUNE_OBJ_MAPS] = {
+            obj_state[_RUNE_OBJ_MAPS] = {
                 key_type: dict(objects)
-                for key_type, objects in source.__dict__.get(RUNE_OBJ_MAPS, {}).items()
+                for key_type, objects in source.__dict__.get(_RUNE_OBJ_MAPS, {}).items()
             }
         obj._init_rune_parent(source if isinstance(source, BaseDataClass) else None)
         if isinstance(data, dict):
@@ -565,8 +567,8 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
     def _init_rune_parent(self, original: 'BaseDataClass | None' = None):
         '''sets the rune parent in all properties'''
         state = cast(dict[str, Any], self.__dict__)
-        if not self.get_rune_parent() and RUNE_OBJ_MAPS not in state:
-            state[RUNE_OBJ_MAPS] = {}
+        if not self._get_rune_parent() and _RUNE_OBJ_MAPS not in state:
+            state[_RUNE_OBJ_MAPS] = {}
 
         _, lists = type(self)._metadata_rules()
         # A list transferred into a containment-only field can still carry
@@ -581,10 +583,10 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             return
         original_children = {id(child) for child in original._contained_values()} if original else set()
         for child in self._contained_values():
-            if isinstance(child, BaseMetaDataMixin):
+            if isinstance(child, _BaseMetaDataMixin):
                 # Field validators can retain existing instances on revalidation.
                 # Do not move those shared children out of the original graph.
-                if id(child) in original_children or child.get_rune_parent() is self:
+                if id(child) in original_children or child._get_rune_parent() is self:
                     continue
                 child._set_rune_parent(self)  # pylint: disable=protected-access
 
@@ -664,7 +666,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                     strict=strict,
                     raise_exc=raise_validation_errors)
 
-            root_meta = self.__dict__.setdefault(ROOT_CONTAINER, {})  # type: ignore
+            root_meta = self.__dict__.setdefault(_ROOT_CONTAINER, {})  # type: ignore
             # root_meta['@type'] = self._FQRTN
             # root_meta['@model'] = self._FQRTN.split('.', maxsplit=1)[0]
             root_meta['@type'] = self._fqrtn()
@@ -673,7 +675,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             # The top-level object isn't held in a field, so no field
             # serializer writes its own metadata
             if not self._is_rune_choice():
-                root_meta |= self.serialise_meta()  # type: ignore
+                root_meta |= self._serialise_meta()  # type: ignore
 
             return self.model_dump_json(indent=indent,
                                         include=include,
@@ -685,7 +687,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                                         warnings=warnings,
                                         serialize_as_any=serialize_as_any)
         finally:
-            self.__dict__.pop(ROOT_CONTAINER, None)  # type: ignore
+            self.__dict__.pop(_ROOT_CONTAINER, None)  # type: ignore
 
     @classmethod
     def rune_deserialize(cls,
@@ -798,8 +800,8 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
     def _refresh_rune_parents(self, *, recurse: bool) -> None:
         '''Register newly added containment before resolving any forward references.'''
         for child in self._contained_values():
-            if (isinstance(child, BaseMetaDataMixin) and child is not self
-                    and child.get_rune_parent() is None):
+            if (isinstance(child, _BaseMetaDataMixin) and child is not self
+                    and child._get_rune_parent() is None):
                 child._set_rune_parent(self)
             if recurse and isinstance(child, BaseDataClass) and type(child)._containment_fields():
                 child._refresh_rune_parents(recurse=True)
@@ -816,9 +818,9 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             obj = self.__dict__.get(prop_nm)
             candidates = enumerate(obj) if isinstance(obj, _ReferenceList) else ((None, obj),)
             for index, candidate in candidates:
-                if isinstance(candidate, (UnresolvedReference, Reference)):
+                if isinstance(candidate, (_UnresolvedReference, Reference)):
                     try:
-                        refs.append((prop_nm, index, candidate.get_reference(self)))
+                        refs.append((prop_nm, index, candidate._get_reference(self)))
                     except KeyError:
                         if not ignore_dangling:
                             raise
@@ -839,7 +841,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             all encountered violations should be returned instead.
         '''
         try:
-            self.disable_meta_checks()
+            self._disable_meta_checks()
             att_errors = self.validate_attribs(raise_exc=raise_exc,
                                                strict=strict)
             if check_rune_constraints:
@@ -848,7 +850,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                                              raise_exc=raise_exc))
             return att_errors
         finally:
-            self.enable_meta_checks()
+            self._enable_meta_checks()
 
     def _stored_metadata_errors(self, path: tuple, active: set[int]) -> Generator[InitErrorDetails, None, None]:
         '''Inspect retained containment children even when a field decoder returns them as-is.'''
@@ -878,19 +880,19 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
                                      _allows_none(type(self).model_fields[name].annotation, item=index is not None)):
                     continue
                 if (index is not None and isinstance(value, _ReferenceList)
-                        and index < len(value._references) and value.reference_at(index)):
+                        and index < len(value._references) and value._reference_at(index)):
                     continue
                 loc = (*path, name) if index is None else (*path, name, index)
-                if isinstance(item, BaseReference):
+                if isinstance(item, _BaseReference):
                     error = PydanticCustomError('rune_reference', 'Unbound Rune reference')
-                elif rule is not None and not rule.matches(item):
-                    enum = issubclass(rule.value_type, Enum)
+                elif rule is not None and not rule._matches(item):
+                    enum = issubclass(rule._value_type, Enum)
                     error = PydanticCustomError('rune_enum_type' if enum else 'rune_metadata_type',
                                                 'Expected stored {value_type} wrapper',
-                                                {'value_type': rule.value_type.__name__})
+                                                {'value_type': rule._value_type.__name__})
                 elif rule is not None:
                     try:
-                        rule.check_metadata(item)  # type: ignore
+                        rule._check_metadata(item)  # type: ignore
                     except ValueError as exc:
                         yield InitErrorDetails(type='value_error', loc=loc, input=item, ctx={'error': exc})
                     continue
@@ -952,25 +954,25 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
             condition violations should be returned instead.
         '''
         self_rep = object.__repr__(self)
-        logger.info('Checking conditions for %s ...', self_rep)
+        _logger.info('Checking conditions for %s ...', self_rep)
         exceptions = []
-        for name, condition in get_conditions(self.__class__, BaseDataClass):
-            logger.info('Checking condition %s for %s...', name, self_rep)
+        for name, condition in _get_conditions(self.__class__, BaseDataClass):
+            _logger.info('Checking condition %s for %s...', name, self_rep)
             if not condition(self):
                 msg = f'Condition "{name}" for {self!r} failed!'
-                logger.error(msg)
+                _logger.error(msg)
                 exc = ConditionViolationError(msg)
                 if raise_exc:
                     raise exc
                 exceptions.append(exc)
             else:
-                logger.info('Condition %s for %s satisfied.', name, self_rep)
+                _logger.info('Condition %s for %s satisfied.', name, self_rep)
         if recursively:
             for value in self._contained_values():
                 exceptions += _validate_conditions_recursively(
                     value, raise_exc=raise_exc)
         err = f'with {len(exceptions)}' if exceptions else 'without'
-        logger.info('Done conditions checking for %s %s errors.', self_rep, err)
+        _logger.info('Done conditions checking for %s %s errors.', self_rep, err)
         return exceptions
 
     @classmethod
@@ -989,7 +991,7 @@ class BaseDataClass(BaseModel, ComplexTypeMetaDataMixin, metaclass=_RuneModelMet
 
 def _validate_conditions_recursively(obj, raise_exc=True):
     '''Helper to execute conditions recursively on a model.'''
-    obj = rune_unwrap_proxy(obj)
+    obj = _rune_unwrap_proxy(obj)
     if not obj:
         return []
     if isinstance(obj, BaseDataClass):

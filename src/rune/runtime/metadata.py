@@ -27,20 +27,29 @@ from pydantic import (
 from pydantic_core import CoreSchema, PydanticCustomError
 
 from rune.runtime.reference_list import _ReferenceList
-from rune.runtime.utils import rune_unwrap_proxy
+from rune.runtime.utils import _rune_unwrap_proxy
 
-# from rune.runtime.object_registry import get_object
+__all__ = [
+    'DateTimeWithMeta',
+    'DateWithMeta',
+    'IntWithMeta',
+    'KeyType',
+    'NumberWithMeta',
+    'Reference',
+    'StrWithMeta',
+    'TimeWithMeta',
+]
 
-DEFAULT_META = '_ALLOWED_METADATA'
-META_CONTAINER = '__rune_metadata'
-REFS_CONTAINER = '__rune_references'
-PARENT_PROP = '__rune_parent'
-RUNE_OBJ_MAPS = '__rune_object_maps'
+_DEFAULT_META = '_ALLOWED_METADATA'
+_META_CONTAINER = '__rune_metadata'
+_REFS_CONTAINER = '__rune_references'
+_PARENT_PROP = '__rune_parent'
+_RUNE_OBJ_MAPS = '__rune_object_maps'
 _CHECK_STORED = object()
 
 
 def _replaceable(prop):
-    return isinstance(prop, (BaseMetaDataMixin, UnresolvedReference, Reference))
+    return isinstance(prop, (_BaseMetaDataMixin, _UnresolvedReference, Reference))
 
 
 def _py_to_ser_key(key: str) -> str:
@@ -63,7 +72,7 @@ class KeyType(Enum):
     SCOPED = 'scoped'
 
     @property
-    def key_tag(self):
+    def _key_tag(self):
         '''the key tag as used internally'''
         if self == KeyType.INTERNAL:
             return 'key'
@@ -77,7 +86,7 @@ class KeyType(Enum):
         return f'@key:{self.value}'
 
     @property
-    def ref_tag(self):
+    def _ref_tag(self):
         '''the ref tag as used internally'''
         if self == KeyType.INTERNAL:
             return 'ref'
@@ -91,20 +100,18 @@ class KeyType(Enum):
         return f'@ref:{self.value}'
 
     @classmethod
-    def from_rune(cls, rune_item: str):
+    def _from_rune(cls, rune_item: str):
         '''returns an enum instance for the passed in rune key/ref'''
         rune_consts = rune_item.split(':')
         rune_type = rune_consts[-1] if len(rune_consts) > 1 else 'internal'
         return KeyType(rune_type)
 
 
-class BaseReference:
-    ''' A base class allowing for Refrence and UnresolvedReference to be used 
-        in model construction
-    '''
+class _BaseReference:
+    '''Common type for resolved and unresolved references during construction.'''
 
 
-class Reference(BaseReference):
+class Reference(_BaseReference):
     '''Reference a target using an explicit key or an inferred key.
 
     Inferred references prefer an existing external key, otherwise reusing or
@@ -115,9 +122,9 @@ class Reference(BaseReference):
                  ext_key: str | None = None,
                  key_type: KeyType | None = None,
                  parent=None):
-        target = rune_unwrap_proxy(target)
-        parent = rune_unwrap_proxy(parent)
-        if not isinstance(target, BaseMetaDataMixin) and ext_key:
+        target = _rune_unwrap_proxy(target)
+        parent = _rune_unwrap_proxy(parent)
+        if not isinstance(target, _BaseMetaDataMixin) and ext_key:
             raise ValueError('Need to pass an object as target when specifying '
                              'an external key!')
         if ext_key:
@@ -126,7 +133,7 @@ class Reference(BaseReference):
             self.target = target
             self.target_key = ext_key
             self.key_type = key_type
-        elif isinstance(target, BaseMetaDataMixin):
+        elif isinstance(target, _BaseMetaDataMixin):
             if key_type and key_type != KeyType.INTERNAL:
                 raise ValueError('key_type should be None or INTERNAL when '
                                  'passing in an object without a key!')
@@ -147,23 +154,23 @@ class Reference(BaseReference):
                                  'specified!')
             self.target = parent.get_object_by_key(target, key_type)
 
-    def get_reference(self, _):
+    def _get_reference(self, _):
         '''returns itself reference'''
         return self
 
 
-class UnresolvedReference(BaseReference):
+class _UnresolvedReference(_BaseReference):
     '''used by the deserialization to hold temporarily unresolved references'''
     def __init__(self, key):
-        rune_type, self.key = next(iter(key.items()))
-        self.key_type = KeyType.from_rune(rune_type)
+        rune_type, self._key = next(iter(key.items()))
+        self._key_type = KeyType._from_rune(rune_type)
 
-    def get_reference(self, parent):
+    def _get_reference(self, parent):
         '''convert to a resolved reference'''
-        return Reference(self.key, key_type=self.key_type, parent=parent)
+        return Reference(self._key, key_type=self._key_type, parent=parent)
 
 
-class BaseMetaDataMixin:
+class _BaseMetaDataMixin:
     '''Base class for the meta data support of basic amd complex types'''
     _DEFAULT_SCOPE_TYPE = 'cdm.event.common.TradeState'
     __meta_check_disabled = False
@@ -192,21 +199,21 @@ class BaseMetaDataMixin:
             return None
 
     @classmethod
-    def enable_meta_checks(cls):
+    def _enable_meta_checks(cls):
         '''enables the metadata checks in deserialize'''
-        BaseMetaDataMixin.__meta_check_disabled = False
+        _BaseMetaDataMixin.__meta_check_disabled = False
 
     @classmethod
-    def disable_meta_checks(cls):
+    def _disable_meta_checks(cls):
         '''disables the metadata checks in deserialize'''
-        BaseMetaDataMixin.__meta_check_disabled = True
+        _BaseMetaDataMixin.__meta_check_disabled = True
 
     @classmethod
-    def meta_checks_enabled(cls):
+    def _meta_checks_enabled(cls):
         '''is metadata checked during deserialize'''
-        return not BaseMetaDataMixin.__meta_check_disabled
+        return not _BaseMetaDataMixin.__meta_check_disabled
 
-    def is_scope_instance(self):
+    def _is_scope_instance(self):
         '''is this object a scope for `scoped` keys/references'''
         if not (scope := self._get_rune_scope_type()):
             scope = self._DEFAULT_SCOPE_TYPE
@@ -220,14 +227,14 @@ class BaseMetaDataMixin:
         props = {_py_to_ser_key(k): v for k, v in kwds.items()}
         if check_allowed:
             self._check_props_allowed(props)
-        meta = self.__dict__.setdefault(META_CONTAINER, {})
+        meta = self.__dict__.setdefault(_META_CONTAINER, {})
         meta |= props
 
     def get_meta(self, name: str):
         '''get a metadata property'''
         return self._get_meta_container().get(_py_to_ser_key(name))
 
-    def serialise_meta(self) -> dict:
+    def _serialise_meta(self) -> dict:
         '''used as serialisation method with pydantic'''
         metadata = self._get_meta_container()
         return {key: value for key, value in metadata.items() if value}
@@ -248,18 +255,18 @@ class BaseMetaDataMixin:
                          key: str,
                          key_type: KeyType = KeyType.EXTERNAL) -> Self:
         '''registers this object under the provided external key'''
-        aux = self.get_meta(key_type.key_tag)
+        aux = self.get_meta(key_type._key_tag)
         if aux and aux != key:
             raise ValueError(f'This object already has an external key {aux}!'
                              f'Can\'t change it to {key}')
         if aux == key:
             return self
 
-        self.set_meta(check_allowed=True, **{key_type.key_tag: key})
+        self.set_meta(check_allowed=True, **{key_type._key_tag: key})
         try:
             self._get_object_map(key_type)[key] = self
         except:
-            self.set_meta(check_allowed=True, **{key_type.key_tag: None})
+            self.set_meta(check_allowed=True, **{key_type._key_tag: None})
             raise
         return self
 
@@ -267,27 +274,27 @@ class BaseMetaDataMixin:
         '''retrieve an object with a key an key type'''
         return self._get_object_map(key_type)[key]
 
-    def get_rune_parent(self) -> Self | None:
+    def _get_rune_parent(self) -> Self | None:
         '''the parent object'''
-        return self.__dict__.get(PARENT_PROP)
+        return self.__dict__.get(_PARENT_PROP)
 
     def resolve_ref_key(self, property_name: str, index: int | None = None) -> Any:
         '''Return a scalar reference key, or the key at a given list index.'''
         if index is not None:
             values = getattr(self, property_name, None)
             if isinstance(values, _ReferenceList):
-                ref = values.reference_at(index)
+                ref = values._reference_at(index)
                 return ref[0] if ref else None
             return None
         refs = self._get_rune_refs_container()
         return refs.get(property_name, [None])[0]
 
     def _get_meta_container(self) -> dict[str, Any]:
-        return self.__dict__.get(META_CONTAINER, {})
+        return self.__dict__.get(_META_CONTAINER, {})
 
     def _merged_allowed_meta(
             self, allowed_meta: set[str] | Iterable[str]) -> set[str]:
-        default_meta: set[str] = getattr(self, DEFAULT_META, set())
+        default_meta: set[str] = getattr(self, _DEFAULT_META, set())
         return set(allowed_meta) | default_meta
 
     def _check_props_allowed(self, props: dict[str, Any]):
@@ -316,7 +323,7 @@ class BaseMetaDataMixin:
     def _init_meta(self, allowed_meta: Iterable[str]) -> None:
         '''Validate populated metadata and initialize missing allowed slots.'''
         allowed = self._check_populated_meta(allowed_meta)
-        meta = self.__dict__.setdefault(META_CONTAINER, {})
+        meta = self.__dict__.setdefault(_META_CONTAINER, {})
         meta |= {k: None for k in allowed - meta.keys()}
 
     @classmethod
@@ -363,7 +370,7 @@ class BaseMetaDataMixin:
                 raise ValueError(f'Property {property_nm} of type '
                                  f"{type(old_val)} can't be a reference")
             # pylint: disable=protected-access
-            if isinstance(old_val, BaseMetaDataMixin):
+            if isinstance(old_val, _BaseMetaDataMixin):
                 old_val._check_props_allowed({key_type.rune_ref_tag: ''})
 
     def _bind_property_to(self, property_nm: str, ref: Reference,
@@ -372,16 +379,16 @@ class BaseMetaDataMixin:
         values = getattr(self, property_nm)
         old_val = values if index is None else values[index]
         already_bound = (property_nm in self._get_rune_refs_container()
-                         if index is None else values.reference_at(index) is not None)
+                         if index is None else values._reference_at(index) is not None)
         self._check_reference(property_nm, ref.target, ref.key_type,
                               old_val, already_bound)
 
         if index is None:
             self.__dict__[property_nm] = ref.target  # NOTE: avoid here setattr
-            refs = self.__dict__.setdefault(REFS_CONTAINER, {})
+            refs = self.__dict__.setdefault(_REFS_CONTAINER, {})
             refs[property_nm] = (ref.target_key, ref.key_type)
         else:
-            getattr(self, property_nm).bind(index, ref.target, ref.target_key,
+            getattr(self, property_nm)._bind(index, ref.target, ref.target_key,
                                            ref.key_type)
 
     def _register_keys(self, metadata):
@@ -390,32 +397,32 @@ class BaseMetaDataMixin:
             for k, v in metadata.items() if k.startswith('@key') and v
         }
         for key_t, key_v in keys.items():
-            self._get_object_map(KeyType.from_rune(key_t))[key_v] = self
+            self._get_object_map(KeyType._from_rune(key_t))[key_v] = self
 
     def _get_object_map(self, key_type: KeyType) -> dict[str, Any]:
-        if not self.get_rune_parent():
-            object_maps = self.__dict__.setdefault(RUNE_OBJ_MAPS, {})
+        if not self._get_rune_parent():
+            object_maps = self.__dict__.setdefault(_RUNE_OBJ_MAPS, {})
             return object_maps.setdefault(key_type, {})
-        if local_map := self.__dict__.get(RUNE_OBJ_MAPS, {}).get(key_type):
+        if local_map := self.__dict__.get(_RUNE_OBJ_MAPS, {}).get(key_type):
             return local_map
         # pylint: disable=protected-access
-        return self.get_rune_parent()._get_object_map(key_type)  # type:ignore
+        return self._get_rune_parent()._get_object_map(key_type)  # type:ignore
 
     def _set_rune_parent(self, parent: Self):
         '''sets the parent object'''
-        self.__dict__[PARENT_PROP] = parent
-        if obj_maps := self.__dict__.pop(RUNE_OBJ_MAPS, None):
+        self.__dict__[_PARENT_PROP] = parent
+        if obj_maps := self.__dict__.pop(_RUNE_OBJ_MAPS, None):
             # pylint: disable=protected-access
             self._update_object_maps(obj_maps)
 
     def _extract_scoped_map(self, maps):
         scoped = None
-        if self.is_scope_instance():
+        if self._is_scope_instance():
             scoped = maps.pop(KeyType.SCOPED, None)
         return scoped, maps
 
     def _update_object_maps(self, new_maps):
-        if parent := self.get_rune_parent():
+        if parent := self._get_rune_parent():
             scoped, reduced_maps = self._extract_scoped_map(new_maps)
             # pylint: disable=protected-access
             parent._update_object_maps(reduced_maps)
@@ -423,7 +430,7 @@ class BaseMetaDataMixin:
                 return
             new_maps = {KeyType.SCOPED: scoped}
 
-        obj_maps = self.__dict__.setdefault(RUNE_OBJ_MAPS, {})
+        obj_maps = self.__dict__.setdefault(_RUNE_OBJ_MAPS, {})
         for map_type, new_map in new_maps.items():
             local_map = obj_maps.setdefault(map_type, {})
             if dup_keys := set(local_map.keys()).intersection(
@@ -435,14 +442,14 @@ class BaseMetaDataMixin:
 
     def _get_rune_refs_container(self):
         '''return the dictionary of the refs held'''
-        return self.__dict__.get(REFS_CONTAINER, {})
+        return self.__dict__.get(_REFS_CONTAINER, {})
 
     def _remove_rune_ref(self, name):
         '''remove a reference'''
-        return self.__dict__[REFS_CONTAINER].pop(name)
+        return self.__dict__[_REFS_CONTAINER].pop(name)
 
     @classmethod
-    def _create_unresolved_ref(cls, metadata) -> UnresolvedReference | None:
+    def _create_unresolved_ref(cls, metadata) -> _UnresolvedReference | None:
         if ref := {k: v for k, v in metadata.items() if k.startswith('@ref')}:
             if len(ref) != 1:
                 ref.pop(KeyType.INTERNAL.rune_ref_tag, None)
@@ -450,7 +457,7 @@ class BaseMetaDataMixin:
                     ref.pop(KeyType.EXTERNAL.rune_ref_tag, None)
                     if len(ref) != 1:
                         raise ValueError(f'Multiple references found: {ref}!')
-            return UnresolvedReference(ref)
+            return _UnresolvedReference(ref)
         return None
 
     @classmethod
@@ -468,7 +475,7 @@ class BaseMetaDataMixin:
             return None
 
 
-class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
+class _ComplexTypeMetaDataMixin(_BaseMetaDataMixin):
     '''metadata support for complex types'''
     @classmethod
     def _is_rune_choice(cls) -> bool:
@@ -492,12 +499,12 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
         return cls  # support for legacy json
 
     @classmethod
-    def serialise(cls, obj) -> dict | list:
+    def _serialise(cls, obj) -> dict | list:
         '''used as serialisation method with pydantic'''
         # The serializer of a multi-cardinality field wraps the whole list
         if isinstance(obj, list):
-            return [None if item is None else cls.serialise(item) for item in obj]
-        res = obj.serialise_meta()
+            return [None if item is None else cls._serialise(item) for item in obj]
+        res = obj._serialise_meta()
         dumped = obj.model_dump(exclude_unset=True, exclude_defaults=True)
         if obj._is_rune_choice():
             return res | {'@data': dumped} if res else dumped
@@ -512,7 +519,7 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
     def _deserialize_scalar(cls, obj, allowed_meta: set[str]):
         '''Decode one unwrapped model value; field schemas handle containers and nulls.'''
         if isinstance(obj, cls):
-            if cls.meta_checks_enabled():
+            if cls._meta_checks_enabled():
                 obj._init_meta(allowed_meta)  # pylint: disable=protected-access
             return obj
 
@@ -548,8 +555,8 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
 
         # Concrete models also inherit Pydantic's BaseModel, which supplies model_validate.
         model = rune_cls.model_validate(fields)  # pyright: ignore[reportAttributeAccessIssue]
-        model.__dict__[META_CONTAINER] = metadata
-        if cls.meta_checks_enabled():
+        model.__dict__[_META_CONTAINER] = metadata
+        if cls._meta_checks_enabled():
             model._init_meta(allowed_meta)  # pylint: disable=protected-access
 
         # Keys deserialization treatment
@@ -558,21 +565,21 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
 
     @classmethod
     @lru_cache
-    def serializer(cls):
+    def _serializer(cls):
         '''should return the validator for the specific class'''
-        return PlainSerializer(cls.serialise, return_type=Any,
+        return PlainSerializer(cls._serialise, return_type=Any,
                                when_used='unless-none')
 
     @classmethod
     @lru_cache
-    def validator(cls, allowed_meta: tuple[str, ...] = ()) -> '_RuneValueValidator':
+    def _validator(cls, allowed_meta: tuple[str, ...] = ()) -> '_RuneValueValidator':
         '''Keep field structure validation while decoding individual Rune values.'''
         allowed = set(allowed_meta)
 
         def decode(value: Any, info: ValidationInfo) -> Any:
             if info.context is _CHECK_STORED and isinstance(value, cls):
                 return value
-            return cls._deserialize_scalar(rune_unwrap_proxy(value), allowed)
+            return cls._deserialize_scalar(_rune_unwrap_proxy(value), allowed)
 
         return _RuneValueValidator(cls, PlainValidator(decode, json_schema_input_type=dict))
 
@@ -581,34 +588,34 @@ class ComplexTypeMetaDataMixin(BaseMetaDataMixin):
 class _MetadataRule:
     '''The native value factory and permissions declared by a generated field.'''
 
-    value_type: type
-    allowed_meta: frozenset[str]
+    _value_type: type
+    _allowed_meta: frozenset[str]
 
-    def matches(self, value: Any) -> bool:
-        if issubclass(self.value_type, Enum):
-            return isinstance(value, _EnumWrapper) and isinstance(value.enum_instance, self.value_type)
-        return isinstance(value, self.value_type)
+    def _matches(self, value: Any) -> bool:
+        if issubclass(self._value_type, Enum):
+            return isinstance(value, _EnumWrapper) and isinstance(value.enum_instance, self._value_type)
+        return isinstance(value, self._value_type)
 
-    def check_metadata(self, value: BaseMetaDataMixin) -> None:
+    def _check_metadata(self, value: _BaseMetaDataMixin) -> None:
         '''Validate an inline wrapper without changing its metadata permissions.'''
-        value._check_populated_meta(self.allowed_meta)
+        value._check_populated_meta(self._allowed_meta)
 
-    def convert(self, value: Any, previous: Any = None) -> Any:
+    def _convert(self, value: Any, previous: Any = None) -> Any:
         '''Convert only native input. Explicit wrappers supply all their own metadata.'''
-        if value is None or isinstance(value, BaseReference):
+        if value is None or isinstance(value, _BaseReference):
             return value
-        if self.matches(value):
-            value._init_meta(self.allowed_meta)
+        if self._matches(value):
+            value._init_meta(self._allowed_meta)
             return value
         try:
-            wrapped = self.value_type._from_native(value)
+            wrapped = self._value_type._from_native(value)
         except (ValueError, InvalidOperation, OverflowError):
             # A malformed date, number or enum remains visible to validate_attribs.
             return value
         if wrapped is value:
             return value
-        wrapped._init_meta(self.allowed_meta)
-        if '@scheme' in self.allowed_meta and self.matches(previous):
+        wrapped._init_meta(self._allowed_meta)
+        if '@scheme' in self._allowed_meta and self._matches(previous):
             wrapped.set_meta(scheme=previous.get_meta('scheme'))
         return wrapped
 
@@ -617,27 +624,27 @@ class _MetadataRule:
 class _RuneValueValidator:
     '''Expose the generated field decoder and any native metadata conversion rule.'''
 
-    value_type: type
-    decoder: PlainValidator | WrapValidator
-    rule: _MetadataRule | None = None
+    _value_type: type
+    _decoder: PlainValidator | WrapValidator
+    _rule: _MetadataRule | None = None
 
     def __get_pydantic_core_schema__(self, source_type: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
         '''Require the declared type to occur in the completed field annotation.'''
-        if issubclass(self.value_type, BasicTypeMetaDataMixin):
+        if issubclass(self._value_type, _BasicTypeMetaDataMixin):
             # Keep primitive decoding outside field constraints. A pending
             # reference cannot be checked for e.g. decimal places until bound.
-            return self.decoder.__get_pydantic_core_schema__(source_type, handler)
+            return self._decoder.__get_pydantic_core_schema__(source_type, handler)
         annotated, matched = self._annotate_values(source_type)
         if not matched:
             field = f'field {handler.field_name!r}' if handler.field_name else 'the annotation'
-            raise TypeError(f'{self.value_type.__name__}.validator() found no matching type '
+            raise TypeError(f'{self._value_type.__name__}._validator() found no matching type '
                             f'in {field} ({source_type!r})')
         return handler(annotated)
 
     def _annotate_values(self, source_type: Any) -> tuple[Any, bool]:
         '''Return the field annotation and whether a matching value received a decoder.'''
-        if source_type is self.value_type:
-            return Annotated[source_type, self.decoder], True
+        if source_type is self._value_type:
+            return Annotated[source_type, self._decoder], True
 
         origin = get_origin(source_type)
         arguments = get_args(source_type)
@@ -647,11 +654,11 @@ class _RuneValueValidator:
                 return Annotated[list[item], WrapValidator(self._validate_list)], True
         if origin in (Union, UnionType):
             # The Rune decoder already handles both inline values and references.
-            # A separate BaseReference branch accepts unbound tokens and adds spurious errors.
-            if BaseReference in arguments:
-                reference_type = self.value_type | BaseReference
+            # A separate _BaseReference branch accepts unbound tokens and adds spurious errors.
+            if _BaseReference in arguments:
+                reference_type = self._value_type | _BaseReference
                 if source_type in (reference_type, reference_type | None):
-                    arguments = tuple(arg for arg in arguments if arg is not BaseReference)
+                    arguments = tuple(arg for arg in arguments if arg is not _BaseReference)
             members = [self._annotate_values(arg) for arg in arguments]
             return reduce(or_, (member for member, _ in members)), any(found for _, found in members)
         if origin is Annotated:
@@ -662,12 +669,12 @@ class _RuneValueValidator:
     @staticmethod
     def _validate_list(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
         '''Validate the container while keeping reference occurrence metadata.'''
-        original = rune_unwrap_proxy(value)
+        original = _rune_unwrap_proxy(value)
         validated = handler(original)
-        return original.with_values(validated) if isinstance(original, _ReferenceList) else validated
+        return original._with_values(validated) if isinstance(original, _ReferenceList) else validated
 
 
-class BasicTypeMetaDataMixin(BaseMetaDataMixin):
+class _BasicTypeMetaDataMixin(_BaseMetaDataMixin):
     '''holds the metadata associated with an instance'''
     _INPUT_TYPES: Any | tuple[Any, ...] = str  # to be overridden by subclasses
     _OUTPUT_TYPE: Any = str  # to be overridden by subclasses
@@ -681,13 +688,13 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
                             f' however the value is of type {type(value)}')
 
     @classmethod
-    def serialise(cls, obj, base_type) -> dict | list:
+    def _serialise(cls, obj, base_type) -> dict | list:
         '''used as serialisation method with pydantic'''
         # The serializer of a multi-cardinality field wraps the whole list
         if isinstance(obj, list):
-            return [None if item is None else cls.serialise(item, base_type)
+            return [None if item is None else cls._serialise(item, base_type)
                     for item in obj]
-        res = obj.serialise_meta()
+        res = obj._serialise_meta()
         res['@data'] = base_type(obj)
         return res
 
@@ -699,22 +706,22 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
         return value
 
     @classmethod
-    def deserialize(cls, obj, handler, base_types, allowed_meta: set[str]):
+    def _deserialize(cls, obj, handler, base_types, allowed_meta: set[str]):
         '''method used as pydantic `validator`'''
-        obj = rune_unwrap_proxy(obj)
+        obj = _rune_unwrap_proxy(obj)
         if obj is None:
             return handler(None)
-        if isinstance(obj, (Reference, UnresolvedReference)):
+        if isinstance(obj, (Reference, _UnresolvedReference)):
             return obj
-        if isinstance(obj, BaseReference):
+        if isinstance(obj, _BaseReference):
             raise PydanticCustomError('rune_reference', 'Unbound Rune reference')
         if isinstance(obj, list):
             def identity(value):
                 return value
 
-            processed = [cls.deserialize(item, identity, base_types, allowed_meta) for item in obj]
+            processed = [cls._deserialize(item, identity, base_types, allowed_meta) for item in obj]
             processed = handler(processed)
-            return obj.with_values(processed) if isinstance(obj, _ReferenceList) else processed
+            return obj._with_values(processed) if isinstance(obj, _ReferenceList) else processed
         if isinstance(obj, dict):
             if ref := cls._create_unresolved_ref(obj):
                 return ref
@@ -724,28 +731,28 @@ class BasicTypeMetaDataMixin(BaseMetaDataMixin):
             model._register_keys(metadata)
         else:
             model = cls._from_native(obj, base_types)
-        if cls.meta_checks_enabled():
+        if cls._meta_checks_enabled():
             model._init_meta(allowed_meta)  # pylint: disable=protected-access
         return handler(model)
 
     @classmethod
     @lru_cache
-    def serializer(cls):
+    def _serializer(cls):
         '''should return the validator for the specific class'''
-        ser_fn = partial(cls.serialise, base_type=cls._OUTPUT_TYPE)
+        ser_fn = partial(cls._serialise, base_type=cls._OUTPUT_TYPE)
         return PlainSerializer(ser_fn, return_type=Any,
                                when_used='unless-none')
 
     @classmethod
     @lru_cache
-    def validator(cls, allowed_meta: tuple[str]):
+    def _validator(cls, allowed_meta: tuple[str]):
         '''default validator for the specific class'''
         allowed = set(allowed_meta)
 
         def decode(value: Any, handler: ValidatorFunctionWrapHandler, info: ValidationInfo) -> Any:
             if info.context is _CHECK_STORED:
                 return handler(value)
-            return cls.deserialize(value, handler, cls._INPUT_TYPES, allowed)
+            return cls._deserialize(value, handler, cls._INPUT_TYPES, allowed)
 
         return _RuneValueValidator(cls, WrapValidator(decode, json_schema_input_type=cls._JSON_OUTPUT),
                                    _MetadataRule(cls, frozenset(allowed)))
@@ -768,7 +775,7 @@ class _DateTimeCopyMixin:
         return clone
 
 
-class DateWithMeta(datetime.date, _DateTimeCopyMixin, BasicTypeMetaDataMixin):
+class DateWithMeta(datetime.date, _DateTimeCopyMixin, _BasicTypeMetaDataMixin):
     '''date with metadata'''
     _INPUT_TYPES = (datetime.date, str)
 
@@ -782,7 +789,7 @@ class DateWithMeta(datetime.date, _DateTimeCopyMixin, BasicTypeMetaDataMixin):
         return obj
 
 
-class TimeWithMeta(datetime.time, _DateTimeCopyMixin, BasicTypeMetaDataMixin):
+class TimeWithMeta(datetime.time, _DateTimeCopyMixin, _BasicTypeMetaDataMixin):
     '''annotated time'''
     _INPUT_TYPES = (datetime.time, str)
 
@@ -801,7 +808,7 @@ class TimeWithMeta(datetime.time, _DateTimeCopyMixin, BasicTypeMetaDataMixin):
         return obj
 
 
-class DateTimeWithMeta(datetime.datetime, _DateTimeCopyMixin, BasicTypeMetaDataMixin):
+class DateTimeWithMeta(datetime.datetime, _DateTimeCopyMixin, _BasicTypeMetaDataMixin):
     '''annotated datetime'''
     _INPUT_TYPES = (datetime.datetime, str)
 
@@ -826,7 +833,7 @@ class DateTimeWithMeta(datetime.datetime, _DateTimeCopyMixin, BasicTypeMetaDataM
         return self.isoformat()
 
 
-class StrWithMeta(str, BasicTypeMetaDataMixin):
+class StrWithMeta(str, _BasicTypeMetaDataMixin):
     '''string with metadata'''
     def __new__(cls, value, **kwds):
         obj = str.__new__(cls, value)
@@ -834,7 +841,7 @@ class StrWithMeta(str, BasicTypeMetaDataMixin):
         return obj
 
 
-class IntWithMeta(int, BasicTypeMetaDataMixin):
+class IntWithMeta(int, _BasicTypeMetaDataMixin):
     '''annotated integer'''
     _INPUT_TYPES = int
     _OUTPUT_TYPE = int
@@ -846,7 +853,7 @@ class IntWithMeta(int, BasicTypeMetaDataMixin):
         return obj
 
 
-class NumberWithMeta(Decimal, BasicTypeMetaDataMixin):
+class NumberWithMeta(Decimal, _BasicTypeMetaDataMixin):
     '''annotated number'''
     _INPUT_TYPES = (Decimal, float, int, str)
     _OUTPUT_TYPE = Decimal
@@ -865,7 +872,7 @@ class _EnumWrapperDefaultVal(Enum):
     NOT_SET = "NOT_SET"
 
 
-class _EnumWrapper(BaseMetaDataMixin):
+class _EnumWrapper(_BaseMetaDataMixin):
     '''wrapper for enums with metadata'''
     def __init__(self, enum_instance=_EnumWrapperDefaultVal.NOT_SET):
         if not isinstance(enum_instance, Enum):
@@ -902,29 +909,29 @@ class _EnumWrapper(BaseMetaDataMixin):
         return hash(self._enum_instance)
 
 
-class EnumWithMetaMixin:
+class _EnumWithMetaMixin:
     '''holds the metadata associated with a Rune Enum'''
     @classmethod
-    def serialise(cls, obj, handler) -> dict | list:
+    def _serialise(cls, obj, handler) -> dict | list:
         '''used as serialisation method with pydantic'''
         # The serializer of a multi-cardinality field wraps the whole list,
         # so the handler, which serializes the list's type, can't be used
         # for one of its items.
         if isinstance(obj, list):
             return [None if item is None
-                    else item.serialise_meta() | {'@data': item.enum_instance.value}
+                    else item._serialise_meta() | {'@data': item.enum_instance.value}
                     for item in obj]
-        res = obj.serialise_meta()
+        res = obj._serialise_meta()
         res['@data'] = handler(obj.enum_instance)
         return res
 
     @classmethod
-    def deserialize(cls, obj, allowed_meta: set[str]):
+    def _deserialize(cls, obj, allowed_meta: set[str]):
         '''Build enum values for generated with-meta expressions and direct callers.'''
-        obj = rune_unwrap_proxy(obj)
+        obj = _rune_unwrap_proxy(obj)
         if isinstance(obj, list):
-            processed = [cls.deserialize(item, allowed_meta) for item in obj]
-            return obj.with_values(processed) if isinstance(obj, _ReferenceList) else processed
+            processed = [cls._deserialize(item, allowed_meta) for item in obj]
+            return obj._with_values(processed) if isinstance(obj, _ReferenceList) else processed
         return cls._deserialize_scalar(obj, allowed_meta)
 
     @classmethod
@@ -955,20 +962,20 @@ class EnumWithMetaMixin:
                 'Expected {enum_type}, its string value or a Rune metadata object',
                 {'enum_type': cls.__name__},
             )
-        if _EnumWrapper.meta_checks_enabled():
+        if _EnumWrapper._meta_checks_enabled():
             model._init_meta(allowed_meta)  # pylint: disable=protected-access
         return model
 
     @classmethod
     @lru_cache
-    def serializer(cls):
+    def _serializer(cls):
         '''Serialize metadata only for non-null enum values.'''
-        return WrapSerializer(cls.serialise, return_type=Any,
+        return WrapSerializer(cls._serialise, return_type=Any,
                               when_used='unless-none')
 
     @classmethod
     @lru_cache
-    def validator(cls, allowed_meta: tuple[str, ...] = ()) -> _RuneValueValidator:
+    def _validator(cls, allowed_meta: tuple[str, ...] = ()) -> _RuneValueValidator:
         '''Decode each enum while retaining the field's list and nullable schemas.'''
         allowed = set(allowed_meta)
 
@@ -978,7 +985,7 @@ class EnumWithMetaMixin:
                     return value
                 raise PydanticCustomError('rune_enum_type', 'Expected stored {enum_type} wrapper',
                                           {'enum_type': cls.__name__})
-            return cls._deserialize_scalar(rune_unwrap_proxy(value), allowed)
+            return cls._deserialize_scalar(_rune_unwrap_proxy(value), allowed)
 
         # WrapValidator retains the enum serializer used by serialise() for scalar fields.
         return _RuneValueValidator(cls, WrapValidator(decode, json_schema_input_type=str | dict),

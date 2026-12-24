@@ -1,10 +1,12 @@
 '''test module for ref lifecycle'''
 from collections import UserList
-from typing import Optional, Annotated
-from pydantic import Field
+from typing import Annotated, Optional
+
 import pytest
-from rune.runtime.metadata import Reference, KeyType, UnresolvedReference
+from pydantic import Field
+
 from rune.runtime.base_data_class import BaseDataClass
+from rune.runtime.metadata import KeyType, Reference, _UnresolvedReference
 
 
 class B(BaseDataClass):
@@ -14,17 +16,17 @@ class B(BaseDataClass):
 
 class A(BaseDataClass):
     '''no doc'''
-    b: Annotated[B, B.serializer(),
-                 B.validator(('@key:scoped', ))] = Field(..., description='')
+    b: Annotated[B, B._serializer(),
+                 B._validator(('@key:scoped', ))] = Field(..., description='')
 
 
 class Root(BaseDataClass):
     '''no doc'''
-    typeA: Optional[Annotated[A, A.serializer(),
-                              A.validator()]] = Field(None, description='')
+    typeA: Optional[Annotated[A, A._serializer(),
+                              A._validator()]] = Field(None, description='')
     bAddress: Optional[Annotated[B,
-                                 B.serializer(),
-                                 B.validator(('@ref:scoped', ))]] = Field(
+                                 B._serializer(),
+                                 B._validator(('@ref:scoped', ))]] = Field(
                                      None, description='')
     _KEY_REF_CONSTRAINTS = {
         'bAddress': {'@ref:scoped'}
@@ -32,19 +34,19 @@ class Root(BaseDataClass):
 
 class DeepRef(BaseDataClass):
     '''no doc'''
-    root: Annotated[Root, Root.serializer(),
-                    Root.validator()] = Field(..., description='')
+    root: Annotated[Root, Root._serializer(),
+                    Root._validator()] = Field(..., description='')
 
 
 class ListedReferences(BaseDataClass):
     '''References and their targets occur in separate list fields.'''
-    references: list[Annotated[Root, Root.validator()]]
-    targets: list[Annotated[A, A.validator()]]
+    references: list[Annotated[Root, Root._validator()]]
+    targets: list[Annotated[A, A._validator()]]
 
 
 class NestedListedReferences(BaseDataClass):
     '''Exercise lists below both model fields and other lists.'''
-    groups: list[Annotated[ListedReferences, ListedReferences.validator()]]
+    groups: list[Annotated[ListedReferences, ListedReferences._validator()]]
     labels: list[str] = Field(default_factory=list)
 
 
@@ -56,7 +58,7 @@ class SequenceContainer(BaseDataClass):
 class CyclicReference(BaseDataClass):
     '''A resolved reference can point back to its containing object.'''
     _ALLOWED_METADATA = {'@key'}
-    target: Annotated[BaseDataClass, BaseDataClass.validator(('@ref', ))]
+    target: Annotated[BaseDataClass, BaseDataClass._validator(('@ref', ))]
     _KEY_REF_CONSTRAINTS = {'target': {'@ref'}}
 
 
@@ -83,10 +85,10 @@ def test_list_children_share_parent_and_key_maps(listed_reference_data):
     model = NestedListedReferences.model_validate(listed_reference_data)
     group = model.groups[0]
 
-    assert group.get_rune_parent() is model
+    assert group._get_rune_parent() is model
     for reference, target in zip(group.references, group.targets):
-        assert reference.get_rune_parent() is group
-        assert target.get_rune_parent() is group
+        assert reference._get_rune_parent() is group
+        assert target._get_rune_parent() is group
         key = target.b.get_meta('@key:scoped')
         assert reference.get_object_by_key(key, KeyType.SCOPED) is target.b
 
@@ -112,7 +114,7 @@ def test_resolve_list_references_respects_recurse_false(listed_reference_data):
 
     model.resolve_references(recurse=False)
 
-    assert all(isinstance(ref.bAddress, UnresolvedReference)
+    assert all(isinstance(ref.bAddress, _UnresolvedReference)
                for ref in model.groups[0].references)
 
 
@@ -127,7 +129,7 @@ def test_resolve_list_references_respects_ignore_dangling(listed_reference_data)
 
     group = model.groups[0]
     assert group.references[0].bAddress is group.targets[0].b
-    assert isinstance(group.references[1].bAddress, UnresolvedReference)
+    assert isinstance(group.references[1].bAddress, _UnresolvedReference)
     with pytest.raises(KeyError, match='missing-key'):
         model.resolve_references(ignore_dangling=False)
 
@@ -141,8 +143,8 @@ def test_resolve_references_in_sequence_types(sequence_type):
 
     model.resolve_references()
 
-    assert reference.get_rune_parent() is model
-    assert target.get_rune_parent() is model
+    assert reference._get_rune_parent() is model
+    assert target._get_rune_parent() is model
     assert reference.bAddress is target.b
 
 
@@ -235,7 +237,7 @@ def test_invalid_multiple_ref_tags_raise():
 
 def test_scoped_key_not_visible_outside_scope(mocker):
     '''scoped keys should not leak across scope instances'''
-    mocker.patch('rune.runtime.metadata.BaseMetaDataMixin._DEFAULT_SCOPE_TYPE',
+    mocker.patch('rune.runtime.metadata._BaseMetaDataMixin._DEFAULT_SCOPE_TYPE',
                  'test_deep_keys_and_references.Root')
     b = B(fieldB='some b content')
     a = A(b=b)

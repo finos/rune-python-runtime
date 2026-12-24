@@ -4,23 +4,23 @@ import inspect
 import pytest
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.cow import rune_cow, rune_unwrap
+from rune.runtime.cow import _rune_cow, _rune_unwrap
 from rune.runtime.func_proxy import (
-    replaceable,
-    rune_call_unchecked,
-    rune_call_unchecked_raw,
+    _replaceable,
+    _rune_call_unchecked,
+    _rune_call_unchecked_raw,
 )
 from rune.runtime.utils import (
-    rune_add_to_list,
-    rune_all_elements,
-    rune_any_elements,
-    rune_check_cardinality,
-    rune_check_one_of,
-    rune_flatten_list,
-    rune_get_only_element,
-    rune_resolve_attr,
+    _rune_add_to_list,
+    _rune_all_elements,
+    _rune_any_elements,
+    _rune_check_cardinality,
+    _rune_check_one_of,
+    _rune_flatten_list,
+    _rune_get_only_element,
+    _rune_resolve_attr,
+    _rune_unwrap_proxy,
     rune_sorted,
-    rune_unwrap_proxy,
 )
 
 
@@ -36,7 +36,7 @@ class _UnwrapProxy:
 @pytest.mark.parametrize('value', [None, False, 0, '', [], {}])
 def test_rune_unwrap_proxy_preserves_ordinary_value_identity(value):
     '''Ordinary and falsey values are returned without copying or conversion.'''
-    assert rune_unwrap_proxy(value) is value
+    assert _rune_unwrap_proxy(value) is value
 
 
 def test_rune_unwrap_proxy_calls_generic_hook_once_without_traversing_values():
@@ -44,8 +44,8 @@ def test_rune_unwrap_proxy_calls_generic_hook_once_without_traversing_values():
     inner = _UnwrapProxy('inner')
     nested = [inner]
 
-    assert rune_unwrap_proxy(_UnwrapProxy(inner)) is inner
-    assert rune_unwrap_proxy(_UnwrapProxy(nested)) is nested
+    assert _rune_unwrap_proxy(_UnwrapProxy(inner)) is inner
+    assert _rune_unwrap_proxy(_UnwrapProxy(nested)) is nested
     assert nested[0] is inner
 
 
@@ -55,7 +55,7 @@ def test_rune_unwrap_proxy_ignores_noncallable_hook():
         _unwrap = 42
 
     value = Value()
-    assert rune_unwrap_proxy(value) is value
+    assert _rune_unwrap_proxy(value) is value
 
 
 def test_rune_unwrap_proxy_propagates_hook_errors():
@@ -65,33 +65,33 @@ def test_rune_unwrap_proxy_propagates_hook_errors():
             raise RuntimeError('unwrap failed')
 
     with pytest.raises(RuntimeError, match='unwrap failed'):
-        rune_unwrap_proxy(BrokenProxy())
+        _rune_unwrap_proxy(BrokenProxy())
 
 
 def test_generated_add_optional():
     def AddOptional(x):
         self = inspect.currentframe()
-        out = rune_cow([])
-        rune_add_to_list(out, rune_resolve_attr(self, 'x'))
+        out = _rune_cow([])
+        _rune_add_to_list(out, _rune_resolve_attr(self, 'x'))
         return out
 
-    assert rune_unwrap(AddOptional('a')) == ['a']
-    assert rune_unwrap(AddOptional(None)) == []
+    assert _rune_unwrap(AddOptional('a')) == ['a']
+    assert _rune_unwrap(AddOptional(None)) == []
 
 
 @pytest.mark.parametrize('initial', [[], ['existing']])
 @pytest.mark.parametrize('cow', [False, True])
 def test_rune_add_to_list_skips_only_absent_scalars(initial, cow):
     source = initial.copy()
-    values = rune_cow(source) if cow else source
-    rune_add_to_list(values, None)
-    assert rune_unwrap_proxy(values) is source
-    rune_add_to_list(values, [])
+    values = _rune_cow(source) if cow else source
+    _rune_add_to_list(values, None)
+    assert _rune_unwrap_proxy(values) is source
+    _rune_add_to_list(values, [])
     assert list(values) == initial
     for value in (0, False, ''):
-        rune_add_to_list(values, value)
+        _rune_add_to_list(values, value)
         assert values[-1] is value
-    rune_add_to_list(values, ['a', None])
+    _rune_add_to_list(values, ['a', None])
     values.append(None)
     assert list(values) == initial + [0, False, '', 'a', None, None]
     if cow:
@@ -102,11 +102,11 @@ def test_rune_add_to_list_skips_only_absent_scalars(initial, cow):
 @pytest.mark.parametrize('value', [1, None])
 def test_rune_add_to_list_rejects_invalid_destinations_with_type_error(destination, value):
     '''Generated add operations report an invalid destination as a type error.'''
-    with pytest.raises(TypeError, match='rune_add_to_list'):
-        rune_add_to_list(destination, value)
+    with pytest.raises(TypeError, match='_rune_add_to_list'):
+        _rune_add_to_list(destination, value)
 
 
-@pytest.mark.parametrize('make_values', [list, tuple, iter, rune_cow])
+@pytest.mark.parametrize('make_values', [list, tuple, iter, _rune_cow])
 @pytest.mark.parametrize('reverse', [False, True])
 def test_rune_sorted_accepts_iterables_without_mutating_input(make_values, reverse):
     '''Plain iterables, including COW lists, produce independent sorted lists.'''
@@ -131,7 +131,7 @@ def test_rune_sorted_preserves_equal_key_order():
     assert rune_sorted([]) == []
 
 
-@pytest.mark.parametrize('make_values', [list, tuple, iter, rune_cow])
+@pytest.mark.parametrize('make_values', [list, tuple, iter, _rune_cow])
 @pytest.mark.parametrize('reverse', [False, True])
 def test_rune_sorted_skip_none_accepts_iterables_and_preserves_falsey_values(make_values, reverse):
     '''Skip only None entries, without changing the original collection.'''
@@ -191,23 +191,23 @@ def test_rune_call_unchecked_wraps_plain_callable_return():
     def _plain_builder():
         return original
 
-    wrapped = rune_call_unchecked(_plain_builder)
+    wrapped = _rune_call_unchecked(_plain_builder)
     wrapped.child.x = 9
 
     assert original.child.x == 1
 
-    result = rune_unwrap(wrapped)
+    result = _rune_unwrap(wrapped)
     assert result.child.x == 9
 
 
 def test_rune_call_unchecked_raw_returns_original_result():
     original = _UncheckedParent(child=_UncheckedChild(x=3))
 
-    @replaceable
+    @_replaceable
     def _replaceable_builder():
         return original
 
-    result = rune_call_unchecked_raw(_replaceable_builder)
+    result = _rune_call_unchecked_raw(_replaceable_builder)
     result.child.x = 5
 
     assert result is original
@@ -217,75 +217,75 @@ def test_rune_call_unchecked_raw_returns_original_result():
 def test_rune_call_unchecked_wraps_replaceable_callable_return():
     original = _UncheckedParent(child=_UncheckedChild(x=2))
 
-    @replaceable
+    @_replaceable
     def _replaceable_builder():
         return original
 
-    wrapped = rune_call_unchecked(_replaceable_builder)
+    wrapped = _rune_call_unchecked(_replaceable_builder)
     wrapped.child.x = 7
 
     assert original.child.x == 2
 
-    result = rune_unwrap(wrapped)
+    result = _rune_unwrap(wrapped)
     assert isinstance(result, _UncheckedParent)
     assert result.child.x == 7
 
 
 def test_list_helpers_accept_cow_wrapped_lists():
-    wrapped = rune_cow([1, 2, 3])
+    wrapped = _rune_cow([1, 2, 3])
 
-    assert rune_any_elements(wrapped, "=", 2) is True
-    assert rune_check_cardinality(wrapped, 3, 3) is True
-    assert rune_get_only_element(rune_cow([9])) == 9
+    assert _rune_any_elements(wrapped, "=", 2) is True
+    assert _rune_check_cardinality(wrapped, 3, 3) is True
+    assert _rune_get_only_element(_rune_cow([9])) == 9
 
 
 def test_rune_flatten_list_accepts_nested_cow_wrapped_lists():
-    wrapped = rune_cow([[1, 2], [3]])
+    wrapped = _rune_cow([[1, 2], [3]])
 
-    assert rune_flatten_list(wrapped) == [1, 2, 3]
+    assert _rune_flatten_list(wrapped) == [1, 2, 3]
 
 
 def test_rune_all_elements_treats_none_as_never_equal():
-    assert rune_all_elements(None, "=", None) is False
-    assert rune_all_elements(None, "=", 0) is False
+    assert _rune_all_elements(None, "=", None) is False
+    assert _rune_all_elements(None, "=", 0) is False
 
 
 def test_direct_not_equals_treats_none_as_not_equal():
-    assert (not rune_all_elements(None, "=", None)) is True
-    assert (not rune_all_elements(None, "=", 0)) is True
+    assert (not _rune_all_elements(None, "=", None)) is True
+    assert (not _rune_all_elements(None, "=", 0)) is True
 
 
 def test_direct_not_equals_uses_pairwise_list_semantics():
-    assert (not rune_all_elements([1, 2], "=", [1, 2])) is False
-    assert (not rune_all_elements([1, 2], "=", [2, 1])) is True
-    assert (not rune_all_elements([1], "=", [1, 2])) is True
-    assert (not rune_all_elements([], "=", [])) is False
+    assert (not _rune_all_elements([1, 2], "=", [1, 2])) is False
+    assert (not _rune_all_elements([1, 2], "=", [2, 1])) is True
+    assert (not _rune_all_elements([1], "=", [1, 2])) is True
+    assert (not _rune_all_elements([], "=", [])) is False
 
 
 def test_direct_not_equals_uses_pairwise_list_semantics_for_cow_lists():
-    assert (not rune_all_elements(rune_cow([1, 2]), "=", rune_cow([1, 2]))) is False
-    assert (not rune_all_elements(rune_cow([1, 2]), "=", rune_cow([2, 1]))) is True
+    assert (not _rune_all_elements(_rune_cow([1, 2]), "=", _rune_cow([1, 2]))) is False
+    assert (not _rune_all_elements(_rune_cow([1, 2]), "=", _rune_cow([2, 1]))) is True
 
 
 def test_rune_any_elements_keeps_cartesian_not_equals_semantics():
-    assert rune_any_elements([1, 2], "<>", [1, 2]) is True
-    assert rune_any_elements([], "<>", []) is False
+    assert _rune_any_elements([1, 2], "<>", [1, 2]) is True
+    assert _rune_any_elements([], "<>", []) is False
 
 
 def test_rune_check_one_of_treats_empty_cow_list_as_absent_in_frame():
-    items = rune_cow([])
+    items = _rune_cow([])
     label = "x"
     frame = inspect.currentframe()
 
     assert frame is not None
     assert frame.f_locals["items"] is items
     assert frame.f_locals["label"] == label
-    assert rune_check_one_of(frame, "items", "label") is True
+    assert _rune_check_one_of(frame, "items", "label") is True
 
 
 def test_rune_check_one_of_treats_empty_cow_list_as_absent_on_model():
     holder = _OneOfHolder()
-    holder.items = rune_cow([])
+    holder.items = _rune_cow([])
     holder.label = "x"
 
-    assert rune_check_one_of(holder, "items", "label") is True
+    assert _rune_check_one_of(holder, "items", "label") is True

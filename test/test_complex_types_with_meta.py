@@ -11,21 +11,21 @@ import pytest
 from pydantic import ConfigDict, Field, ValidationError
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.metadata import BaseReference, KeyType, Reference, StrWithMeta
+from rune.runtime.metadata import KeyType, Reference, StrWithMeta, _BaseReference
 from rune.runtime.object_builder import ObjectBuilder
 from rune.runtime.reference_list import _ReferenceList
 
 
 class CodeChild(BaseDataClass):
     _ALLOWED_METADATA = {'@key'}
-    code: Annotated[StrWithMeta, StrWithMeta.serializer(), StrWithMeta.validator(('@scheme',))]
-    codes: Annotated[list[StrWithMeta], StrWithMeta.serializer(), StrWithMeta.validator(('@scheme',))]
+    code: Annotated[StrWithMeta, StrWithMeta._serializer(), StrWithMeta._validator(('@scheme',))]
+    codes: Annotated[list[StrWithMeta], StrWithMeta._serializer(), StrWithMeta._validator(('@scheme',))]
 
 
 class CodeParent(BaseDataClass):
-    child: Annotated[CodeChild, CodeChild.serializer(), CodeChild.validator(('@key',))]
-    children: Annotated[list[CodeChild | BaseReference], CodeChild.serializer(),
-                        CodeChild.validator(('@key', '@ref'))]
+    child: Annotated[CodeChild, CodeChild._serializer(), CodeChild._validator(('@key',))]
+    children: Annotated[list[CodeChild | _BaseReference], CodeChild._serializer(),
+                        CodeChild._validator(('@key', '@ref'))]
     _KEY_REF_CONSTRAINTS = {'children': {'@ref'}}
 
 
@@ -48,8 +48,8 @@ def test_retained_children_report_stored_paths_without_mutating_graph(strict):
     assert [e['loc'] for e in failure.value.errors()] == expected
     assert model._get_object_map(KeyType.INTERNAL) is registry
     assert registry['c'] is model.child is model.children[0] is child
-    assert child.get_rune_parent() is other.get_rune_parent() is model
-    assert other.codes[0].get_rune_parent() is other
+    assert child._get_rune_parent() is other._get_rune_parent() is model
+    assert other.codes[0]._get_rune_parent() is other
     assert type(child.code) is type(other.codes[1]) is str
 
 
@@ -70,8 +70,8 @@ def test_retained_children_reject_invalid_metadata_list_shapes(strict):
 
 def test_retained_children_respect_list_and_item_nullability():
     class OptionalCodes(CodeChild):
-        codes: Annotated[list[StrWithMeta | None] | None, StrWithMeta.serializer(),
-                         StrWithMeta.validator(('@scheme',))] = None
+        codes: Annotated[list[StrWithMeta | None] | None, StrWithMeta._serializer(),
+                         StrWithMeta._validator(('@scheme',))] = None
 
     model = CodeParent(child=CodeChild(code='X', codes=[]),
                        children=[CodeChild(code='Y', codes=[]),
@@ -86,7 +86,7 @@ def test_retained_children_respect_list_and_item_nullability():
 def test_stored_and_schema_errors_are_reported_together():
     class Record(CodeChild):
         count: int
-        other: Annotated[CodeChild, CodeChild.validator()]
+        other: Annotated[CodeChild, CodeChild._validator()]
 
     model = Record(code='X', codes=[], count=1, other=CodeChild(code='Y', codes=[]))
     model.code = 42
@@ -110,13 +110,13 @@ def test_stored_validation_skips_external_reference_edges():
     model = CodeParent(child=CodeChild(code='Y', codes=[]), children=[Reference(target)])
     target.__dict__['code'] = 'raw'
     assert model.validate_attribs() == []
-    assert target.get_rune_parent() is None
+    assert target._get_rune_parent() is None
 
 
 def test_stored_validation_guards_containment_cycles():
     class Node(BaseDataClass):
-        child: Annotated[BaseDataClass | None, BaseDataClass.validator()] = None
-        code: Annotated[StrWithMeta, StrWithMeta.validator(('@scheme',))]
+        child: Annotated[BaseDataClass | None, BaseDataClass._validator()] = None
+        code: Annotated[StrWithMeta, StrWithMeta._validator(('@scheme',))]
 
     node = Node(code='ok')
     node.__dict__['child'] = node
@@ -145,12 +145,12 @@ class DummyLoan(BaseDataClass):
 class DummyLoan2(BaseDataClass):
     '''some more complex data structure'''
     loan: Annotated[CashFlow,
-                    CashFlow.serializer(),
-                    CashFlow.validator(allowed_meta=('@key', '@ref'))] = Field(
+                    CashFlow._serializer(),
+                    CashFlow._validator(allowed_meta=('@key', '@ref'))] = Field(
                         ..., description='loaned amount')
     repayment: Annotated[CashFlow,
-                         CashFlow.serializer(),
-                         CashFlow.validator(
+                         CashFlow._serializer(),
+                         CashFlow._validator(
                              allowed_meta=('@key', '@ref'))] = Field(
                                  ..., description='repaid amount')
 
@@ -158,24 +158,24 @@ class DummyLoan2(BaseDataClass):
 class OptionalLoan(BaseDataClass):
     '''Optional complex type with the validator outside the nullable type.'''
     loan: Annotated[CashFlow | None,
-                    CashFlow.serializer(),
-                    CashFlow.validator(('@key',))] = Field(
+                    CashFlow._serializer(),
+                    CashFlow._validator(('@key',))] = Field(
                         None, validate_default=True)
 
 
 class OptionalLoanBook(BaseDataClass):
     '''Optional list with a validator around the entire field type.'''
     loans: Annotated[list[CashFlow] | None,
-                     CashFlow.serializer(),
-                     CashFlow.validator()] = Field(None, validate_default=True)
+                     CashFlow._serializer(),
+                     CashFlow._validator()] = Field(None, validate_default=True)
 
 
 class ReferenceLoanBook(BaseDataClass):
     '''Generated reference fields accepting inline cash flows and reference tokens.'''
-    refd: Annotated[CashFlow | BaseReference | None,
-                    CashFlow.serializer(), CashFlow.validator(('@key', '@ref'))] = None
-    refs: Annotated[list[CashFlow | BaseReference | None],
-                    CashFlow.serializer(), CashFlow.validator(('@key', '@ref'))] = Field(
+    refd: Annotated[CashFlow | _BaseReference | None,
+                    CashFlow._serializer(), CashFlow._validator(('@key', '@ref'))] = None
+    refs: Annotated[list[CashFlow | _BaseReference | None],
+                    CashFlow._serializer(), CashFlow._validator(('@key', '@ref'))] = Field(
                         ..., min_length=1, max_length=2)
     _KEY_REF_CONSTRAINTS = {'refd': {'@ref'}, 'refs': {'@ref'}}
 
@@ -191,9 +191,9 @@ class ReferenceEntityHolder(BaseDataClass):
     '''A field accepting an inline entity or an explicit reference.'''
     model_config = ConfigDict(defer_build=True)
     bar: Annotated[
-        KeyedEntity | BaseReference,
-        KeyedEntity.serializer(),
-        KeyedEntity.validator(('@key', '@key:external', '@ref', '@ref:external')),
+        KeyedEntity | _BaseReference,
+        KeyedEntity._serializer(),
+        KeyedEntity._validator(('@key', '@key:external', '@ref', '@ref:external')),
     ]
     _KEY_REF_CONSTRAINTS = {'bar': {'@ref', '@ref:external'}}
 
@@ -203,8 +203,8 @@ class PlainEntityHolder(BaseDataClass):
     model_config = ConfigDict(defer_build=True)
     bar: Annotated[
         KeyedEntity,
-        KeyedEntity.serializer(),
-        KeyedEntity.validator(('@key', '@key:external')),
+        KeyedEntity._serializer(),
+        KeyedEntity._validator(('@key', '@key:external')),
     ]
 
 
@@ -213,8 +213,8 @@ class PlainEntityList(BaseDataClass):
     model_config = ConfigDict(defer_build=True)
     bars: Annotated[
         list[KeyedEntity],
-        KeyedEntity.serializer(),
-        KeyedEntity.validator(('@key', '@key:external')),
+        KeyedEntity._serializer(),
+        KeyedEntity._validator(('@key', '@key:external')),
     ]
 
 
@@ -227,8 +227,8 @@ def bounded_loan_book(request):
     }
     if request.param == 'direct':
         class LoanBook(BaseDataClass):
-            loan: Annotated[CashFlow | None, CashFlow.serializer(), CashFlow.validator()] = None
-            loans: Annotated[list[CashFlow | None], CashFlow.serializer(), CashFlow.validator()] = Field(
+            loan: Annotated[CashFlow | None, CashFlow._serializer(), CashFlow._validator()] = None
+            loans: Annotated[list[CashFlow | None], CashFlow._serializer(), CashFlow._validator()] = Field(
                 ..., min_length=1, max_length=2)
     else:
         class LoanBook(BaseDataClass):
@@ -237,7 +237,7 @@ def bounded_loan_book(request):
             loans: None = Field(..., min_length=1, max_length=2)
 
         for name, annotation in annotations.items():
-            metadata = [CashFlow.serializer(), CashFlow.validator()]
+            metadata = [CashFlow._serializer(), CashFlow._validator()]
             LoanBook.model_fields[name].annotation = annotation
             LoanBook.model_fields[name].metadata += metadata
             LoanBook.__annotations__[name] = Annotated[annotation, *metadata]
@@ -436,9 +436,9 @@ def test_reference_fields_report_only_the_invalid_inline_values(load_model):
 
 
 def test_reference_fields_reject_bare_reference_markers():
-    '''A BaseReference instance has neither a target nor a resolvable key.'''
+    '''A _BaseReference instance has neither a target nor a resolvable key.'''
     with pytest.raises(ValidationError) as error:
-        ReferenceLoanBook(refd=BaseReference(), refs=[BaseReference()])
+        ReferenceLoanBook(refd=_BaseReference(), refs=[_BaseReference()])
 
     assert [e['loc'] for e in error.value.errors()] == [('refd',), ('refs', 0)]
 
@@ -467,9 +467,9 @@ def test_reference_fields_resolve_and_round_trip(load_model):
 
 def test_complex_validator_rejects_mismatched_field_at_schema_build():
     '''A validator for another model cannot silently lose Rune metadata.'''
-    with pytest.raises(TypeError, match=r'CashFlow\.validator\(\).*KeyedEntity'):
+    with pytest.raises(TypeError, match=r'CashFlow\._validator\(\).*KeyedEntity'):
         class WrongHolder(BaseDataClass):
-            item: Annotated[KeyedEntity, CashFlow.validator()]
+            item: Annotated[KeyedEntity, CashFlow._validator()]
 
 
 def test_complex_validator_rejects_mismatched_deferred_list_on_rebuild():
@@ -479,9 +479,9 @@ def test_complex_validator_rejects_mismatched_deferred_list_on_rebuild():
         items: None = None
 
     field = DeferredHolder.model_fields['items']
-    field.annotation = list[KeyedEntity | BaseReference | None]
-    field.metadata.append(CashFlow.validator())
-    with pytest.raises(TypeError, match=r'CashFlow\.validator\(\).*KeyedEntity'):
+    field.annotation = list[KeyedEntity | _BaseReference | None]
+    field.metadata.append(CashFlow._validator())
+    with pytest.raises(TypeError, match=r'CashFlow\._validator\(\).*KeyedEntity'):
         DeferredHolder.model_rebuild(force=True)
 
 
@@ -495,7 +495,7 @@ def test_complex_type_preserves_subtype_identity():
     model = OptionalLoan(loan=loan)
     assert model.loan is loan
     assert model.loan.detail == 'subtype value'
-    assert model.loan.get_rune_parent() is model
+    assert model.loan._get_rune_parent() is model
 
 
 @pytest.mark.parametrize('model_type, field_name', [

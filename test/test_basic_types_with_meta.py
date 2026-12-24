@@ -12,16 +12,16 @@ import pytest
 from pydantic import ConfigDict, Field, ValidationError
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.cow import rune_cow
-from rune.runtime.func_proxy import rune_finalize_return
+from rune.runtime.cow import _rune_cow
+from rune.runtime.func_proxy import _rune_finalize_return
 from rune.runtime.metadata import (
     DateTimeWithMeta,
     DateWithMeta,
-    EnumWithMetaMixin,
     IntWithMeta,
     NumberWithMeta,
     StrWithMeta,
     TimeWithMeta,
+    _EnumWithMetaMixin,
     _EnumWrapper,
 )
 from rune.runtime.object_builder import ObjectBuilder
@@ -30,10 +30,10 @@ from rune.runtime.object_builder import ObjectBuilder
 class Holder(BaseDataClass):
     '''Generated scheme fields from #99.'''
     model_config = ConfigDict(defer_build=True)
-    code: Annotated[Optional[StrWithMeta], StrWithMeta.serializer(),
-                    StrWithMeta.validator(('@scheme',))] = Field(None)
-    codes: Annotated[Optional[list[StrWithMeta | None]], StrWithMeta.serializer(),
-                     StrWithMeta.validator(('@scheme',))] = Field(None)
+    code: Annotated[Optional[StrWithMeta], StrWithMeta._serializer(),
+                    StrWithMeta._validator(('@scheme',))] = Field(None)
+    codes: Annotated[Optional[list[StrWithMeta | None]], StrWithMeta._serializer(),
+                     StrWithMeta._validator(('@scheme',))] = Field(None)
 
 
 def test_object_builder_assignment_still_converts_metadata_value():
@@ -47,10 +47,10 @@ def test_object_builder_assignment_still_converts_metadata_value():
 @pytest.mark.parametrize('cow', [False, True])
 def test_assignment_converts_metadata_value(cow):
     source = Holder()
-    model = rune_cow(source) if cow else source
+    model = _rune_cow(source) if cow else source
     model.code = 'X'
     assert isinstance(model.code, StrWithMeta)
-    result = rune_finalize_return(model)
+    result = _rune_finalize_return(model)
     assert isinstance(result.code, StrWithMeta)
     assert json.loads(result.rune_serialize())['code'] == {'@data': 'X'}
     if cow:
@@ -61,13 +61,13 @@ def test_assignment_converts_metadata_value(cow):
 @pytest.mark.parametrize('append', [False, True])
 def test_list_writes_convert_metadata_values(cow, append):
     source = Holder(codes=['Y'])
-    model = rune_cow(source) if cow else source
+    model = _rune_cow(source) if cow else source
     if append:
         model.codes.append('X')
     else:
         model.codes = ['X']
     assert all(isinstance(item, StrWithMeta) for item in model.codes)
-    result = rune_finalize_return(model)
+    result = _rune_finalize_return(model)
     assert all(isinstance(item, StrWithMeta) for item in result.codes)
     expected = ['Y', 'X'] if append else ['X']
     assert json.loads(result.rune_serialize())['codes'] == [{'@data': s} for s in expected]
@@ -78,64 +78,64 @@ def test_list_writes_convert_metadata_values(cow, append):
 class AnnotatedStringModel(BaseDataClass):
     '''string test class'''
     currency: Annotated[StrWithMeta,
-                        StrWithMeta.serializer(),
-                        StrWithMeta.validator(('@scheme',))
+                        StrWithMeta._serializer(),
+                        StrWithMeta._validator(('@scheme',))
     ] = Field(..., description="Test currency")
 
 
 class AnnotatedNumberModel(BaseDataClass):
     '''number test class'''
     amount: Annotated[NumberWithMeta,
-                      NumberWithMeta.serializer(),
-                      NumberWithMeta.validator(('@scheme',))
+                      NumberWithMeta._serializer(),
+                      NumberWithMeta._validator(('@scheme',))
     ] = Field(..., description="Test amount", decimal_places=3)
 
 
 class AnnotatedDateModel(BaseDataClass):
     '''date test class'''
     date: Annotated[DateWithMeta,
-                    DateWithMeta.serializer(),
-                    DateWithMeta.validator(('@scheme',))
+                    DateWithMeta._serializer(),
+                    DateWithMeta._validator(('@scheme',))
     ] = Field(..., description="Test date")
 
 
 class OptionalAnnotatedDateModel(BaseDataClass):
     '''Optional date with the validator wrapping the nullable type.'''
     date: Annotated[DateWithMeta | None,
-                    DateWithMeta.serializer(),
-                    DateWithMeta.validator(('@scheme',))
+                    DateWithMeta._serializer(),
+                    DateWithMeta._validator(('@scheme',))
     ] = Field(None, description="Optional test date", validate_default=True)
 
 
 class AnnotatedDateTimeModel(BaseDataClass):
     '''datetime test class'''
     datetime: Annotated[DateTimeWithMeta,
-                        DateTimeWithMeta.serializer(),
-                        DateTimeWithMeta.validator(('@scheme',))
+                        DateTimeWithMeta._serializer(),
+                        DateTimeWithMeta._validator(('@scheme',))
     ] = Field(..., description="Test datetime")
 
 
 class AnnotatedTimeModel(BaseDataClass):
     '''datetime test class'''
     time: Annotated[TimeWithMeta,
-                    TimeWithMeta.serializer(),
-                    TimeWithMeta.validator(('@scheme',))
+                    TimeWithMeta._serializer(),
+                    TimeWithMeta._validator(('@scheme',))
     ] = Field(..., description="Test time")
 
 
 class StrWithMetaModel(BaseDataClass):
     '''generic meta support test case'''
     currency: Annotated[StrWithMeta,
-                        StrWithMeta.serializer(),
-                        StrWithMeta.validator(('@scheme', '@key'))
+                        StrWithMeta._serializer(),
+                        StrWithMeta._validator(('@scheme', '@key'))
     ] = Field(..., description="Test currency")
 
 
 class StrWithMetaAndConstraintsModel(BaseDataClass):
     '''meta and string constraints test case'''
     currency: Annotated[StrWithMeta,
-                        StrWithMeta.serializer(),
-                        StrWithMeta.validator(('@scheme', '@key'))
+                        StrWithMeta._serializer(),
+                        StrWithMeta._validator(('@scheme', '@key'))
     ] = Field(..., description="Test currency",
               min_length=3, max_length=5, pattern=r'^[A-Z]*$')
 
@@ -143,12 +143,12 @@ class StrWithMetaAndConstraintsModel(BaseDataClass):
 class ConstrainedNumberModel(BaseDataClass):
     '''number test class'''
     amount: Annotated[NumberWithMeta,
-                      NumberWithMeta.serializer(),
-                      NumberWithMeta.validator(('@scheme',))
+                      NumberWithMeta._serializer(),
+                      NumberWithMeta._validator(('@scheme',))
     ] = Field(..., description="Test amount", decimal_places=3, ge=0)
 
 
-class EnumType(EnumWithMetaMixin, Enum):
+class EnumType(_EnumWithMetaMixin, Enum):
     '''test rune enum'''
     A = "A"
     B = "B"
@@ -158,22 +158,22 @@ class EnumType(EnumWithMetaMixin, Enum):
 class AnnotatedEnumModel(BaseDataClass):
     '''string test class'''
     enum_t: Annotated[EnumType,
-                      EnumType.serializer(),
-                      EnumType.validator(
+                      EnumType._serializer(),
+                      EnumType._validator(
                           ('@scheme', ))] = Field(..., description='')
 
 
 class OptionalAnnotatedEnumModel(BaseDataClass):
     '''Optional enum with metadata around the entire nullable type.'''
     enum_t: Annotated[EnumType | None,
-                      EnumType.serializer(),
-                      EnumType.validator(('@scheme',))] = Field(
+                      EnumType._serializer(),
+                      EnumType._validator(('@scheme',))] = Field(
                           None, validate_default=True)
 
 
 class OptionalInteger(BaseDataClass):
-    count: Annotated[IntWithMeta | None, IntWithMeta.serializer(),
-                     IntWithMeta.validator(('@scheme',))] = None
+    count: Annotated[IntWithMeta | None, IntWithMeta._serializer(),
+                     IntWithMeta._validator(('@scheme',))] = None
 
 
 @pytest.mark.parametrize('cls, field, value, wrapper, expected', [
@@ -194,14 +194,14 @@ def test_compatible_wrapped_inputs_use_destination_type(cls, field, value, wrapp
         assert model.validate_model() == []
     assert constructed.rune_serialize() == built.rune_serialize()
     assert getattr(assigned, field).get_meta('scheme') == 'existing'
-    assert value.get_rune_parent() is None
+    assert value._get_rune_parent() is None
 
 
 def test_enum_factory_accepts_wrapped_string_and_preserves_enum_wrapper():
-    wrapped = EnumType.deserialize(StrWithMeta('B'), allowed_meta={'@scheme'})
+    wrapped = EnumType._deserialize(StrWithMeta('B'), allowed_meta={'@scheme'})
     assert wrapped.enum_instance is EnumType.B
     wrapped.set_meta(scheme='supplied')
-    assert EnumType.deserialize(wrapped, allowed_meta={'@scheme'}) is wrapped
+    assert EnumType._deserialize(wrapped, allowed_meta={'@scheme'}) is wrapped
     model = AnnotatedEnumModel(enum_t='A')
     model.enum_t = wrapped
     assert model.enum_t is wrapped
@@ -210,8 +210,8 @@ def test_enum_factory_accepts_wrapped_string_and_preserves_enum_wrapper():
 
 def test_validate_attribs_catches_forbidden_metadata():
     class KeyedCodes(BaseDataClass):
-        codes: Annotated[list[StrWithMeta], StrWithMeta.serializer(),
-                         StrWithMeta.validator(('@key:external', '@scheme'))]
+        codes: Annotated[list[StrWithMeta], StrWithMeta._serializer(),
+                         StrWithMeta._validator(('@key:external', '@scheme'))]
 
     shared = StrWithMeta('A', scheme='allowed')
     scheme_only = Holder(code=shared)
@@ -225,7 +225,7 @@ def test_validate_attribs_catches_forbidden_metadata():
         with pytest.raises(ValidationError, match='populated metadata') as failure:
             validate()
         assert [e['loc'] for e in failure.value.errors()] == [('code',)]
-    assert shared.serialise_meta() == {'@scheme': 'allowed', '@key:external': 'unexpected'}
+    assert shared._serialise_meta() == {'@scheme': 'allowed', '@key:external': 'unexpected'}
     shared.set_meta(key_external=None)
     assert scheme_only.validate_model() == []
 
@@ -251,29 +251,29 @@ def test_stored_metadata_validation_does_not_add_permissions():
 @pytest.mark.parametrize('cow', [False, True])
 def test_native_assignment_preserves_scheme(cls, field, initial, replacement, wrapper, cow):
     source = cls(**{field: {'@data': initial, '@scheme': 'old'}})
-    model = rune_cow(source) if cow else source
+    model = _rune_cow(source) if cow else source
     original = getattr(model, field)
     setattr(model, field, replacement)
     value = getattr(model, field)
     assert isinstance(value, wrapper)
     assert value == replacement and value is not original
-    assert value.serialise_meta() == {'@scheme': 'old'}
-    result = rune_finalize_return(model)
-    assert value.get_rune_parent() is result
+    assert value._serialise_meta() == {'@scheme': 'old'}
+    result = _rune_finalize_return(model)
+    assert value._get_rune_parent() is result
     assert result.validate_model() == []
     if cow:
         assert getattr(source, field) is original
-        assert original.get_rune_parent() is source
+        assert original._get_rune_parent() is source
 
 
 def test_scalar_replacement_copies_only_scheme_and_respects_explicit_wrappers():
     model = StrWithMetaModel(currency={'@data': 'EUR', '@key': 'k', '@scheme': 'old'})
     model.currency = 'USD'
-    assert model.currency.serialise_meta() == {'@scheme': 'old'}
+    assert model.currency._serialise_meta() == {'@scheme': 'old'}
     for explicit in (StrWithMeta('GBP', scheme='new'), StrWithMeta('JPY')):
         model.currency = explicit
         assert model.currency is explicit
-    assert model.currency.serialise_meta() == {}
+    assert model.currency._serialise_meta() == {}
     with pytest.raises(ValueError, match='populated metadata'):
         model.currency = StrWithMeta('X', key_external='forbidden')
     assert model.currency is explicit
@@ -281,12 +281,12 @@ def test_scalar_replacement_copies_only_scheme_and_respects_explicit_wrappers():
 
 def test_cow_preserves_explicit_wrapper_and_source_parent():
     source = Holder(code={'@data': 'X', '@scheme': 'old'})
-    draft = rune_cow(source)
+    draft = _rune_cow(source)
     draft.code = source.code
     assert draft.code is source.code
-    assert source.code.get_rune_parent() is source
+    assert source.code._get_rune_parent() is source
     draft.code = 'Y'
-    assert draft.code.serialise_meta() == {'@scheme': 'old'}
+    assert draft.code._serialise_meta() == {'@scheme': 'old'}
     assert source.code == 'X'
 
 
@@ -333,7 +333,7 @@ def test_validation_and_serialization_reject_unconverted_storage(strict):
             validate(strict=strict)
         assert [e['loc'] for e in failure.value.errors()] == [('code',), ('codes', 1)]
     assert type(model.code) is type(model.codes[1]) is str
-    assert model.codes[0].get_rune_parent() is model
+    assert model.codes[0]._get_rune_parent() is model
 
 
 def test_raw_enum_is_invalid_even_when_member_is_valid():
@@ -347,8 +347,8 @@ def test_raw_enum_is_invalid_even_when_member_is_valid():
 @pytest.mark.parametrize('invalid', [None, 'bad-number', object()])
 def test_invalid_number_list_item_waits_for_validation(invalid):
     class Amounts(BaseDataClass):
-        amounts: Annotated[list[NumberWithMeta], NumberWithMeta.serializer(),
-                           NumberWithMeta.validator(('@scheme',))]
+        amounts: Annotated[list[NumberWithMeta], NumberWithMeta._serializer(),
+                           NumberWithMeta._validator(('@scheme',))]
 
     model = Amounts(amounts=[1])
     model.amounts.append(invalid)
@@ -361,14 +361,14 @@ def test_invalid_number_list_item_waits_for_validation(invalid):
 @pytest.mark.parametrize('cow', [False, True])
 def test_optional_enum_assignment_and_clear(cow):
     source = OptionalAnnotatedEnumModel()
-    model = rune_cow(source) if cow else source
+    model = _rune_cow(source) if cow else source
     model.enum_t = EnumType.A
     assert isinstance(model.enum_t, _EnumWrapper)
     model.enum_t = 'B'
     assert model.enum_t.enum_instance is EnumType.B
     model.enum_t = None
     assert model.enum_t is None
-    assert rune_finalize_return(model).validate_model() == []
+    assert _rune_finalize_return(model).validate_model() == []
 
 
 def test_metadata_rules_follow_generator_rebuild():
@@ -391,8 +391,8 @@ def test_metadata_rules_follow_generator_rebuild():
 
 class SchemedEnumList(BaseDataClass):
     '''A generated (1..2) enum field with scheme metadata (#83).'''
-    values: Annotated[list[EnumType | None], EnumType.serializer(),
-                      EnumType.validator(('@scheme',))] = Field(..., min_length=1, max_length=2)
+    values: Annotated[list[EnumType | None], EnumType._serializer(),
+                      EnumType._validator(('@scheme',))] = Field(..., min_length=1, max_length=2)
 
 
 @pytest.fixture(params=[
@@ -831,10 +831,10 @@ def test_enum_list_reports_each_invalid_item(load_enum_model, values):
 
 
 def test_enum_list_rejects_members_and_wrappers_from_another_enum():
-    class OtherEnum(EnumWithMetaMixin, Enum):
+    class OtherEnum(_EnumWithMetaMixin, Enum):
         A = 'A'
 
-    wrapped = OtherEnum.deserialize('A', allowed_meta=set())
+    wrapped = OtherEnum._deserialize('A', allowed_meta=set())
     values = [OtherEnum.A, wrapped]
     with pytest.raises(ValidationError) as error:
         SchemedEnumList.model_validate({'values': values})
@@ -851,7 +851,7 @@ def test_enum_list_rejects_members_and_wrappers_from_another_enum():
 
 def test_enum_list_rejects_undeclared_null_item(load_enum_model):
     class RequiredItems(BaseDataClass):
-        values: Annotated[list[EnumType], EnumType.serializer(), EnumType.validator()]
+        values: Annotated[list[EnumType], EnumType._serializer(), EnumType._validator()]
 
     with pytest.raises(ValidationError) as error:
         load_enum_model(RequiredItems, {'values': ['A', None]})
@@ -859,7 +859,7 @@ def test_enum_list_rejects_undeclared_null_item(load_enum_model):
 
 
 def test_enum_list_retains_values_from_generated_with_meta_factory():
-    wrapped = EnumType.deserialize({'@data': EnumType.A, '@scheme': 'first'}, allowed_meta={'@scheme'})
+    wrapped = EnumType._deserialize({'@data': EnumType.A, '@scheme': 'first'}, allowed_meta={'@scheme'})
     model = SchemedEnumList(values=[wrapped, EnumType.B])
 
     assert model.values[0] is wrapped

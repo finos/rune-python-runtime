@@ -1,9 +1,15 @@
+import importlib.util
 import json
-import pytest
+import sys
 from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
 
 # Import the provider
-from rune.runtime.extensions.cached_json_rune_object_deserializer import CachedJSONRuneObjectDeserializer
+from rune.runtime.extensions.cached_json_rune_object_deserializer import (
+    CachedJSONRuneObjectDeserializer,
+)
 
 # ==============================================================================
 # --- DUMMY TARGET CLASSES ---
@@ -25,7 +31,6 @@ class DummyRuneModel:
     
 class InvalidDummyModel:
     """A model completely missing the rune_deserialize method."""
-    pass
 
 
 # ==============================================================================
@@ -98,6 +103,56 @@ def test_init_invalid_directory_or_module(tmp_path: Path):
     with pytest.raises(ValueError) as exc_info:
         CachedJSONRuneObjectDeserializer(codelist_dir=bad_input, target_class=DummyRuneModel)
     assert "neither a valid directory path nor a discoverable Python module" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("location", [
+    ".tmp/missing",
+    "other.dir/missing",
+    pytest.param(Path("json"), id="missing-path-with-importable-name"),
+    pytest.param(Path("codes.json"), id="regular-file"),
+])
+def test_invalid_paths_skip_module_discovery(tmp_path: Path, monkeypatch, mocker, location: str | Path):
+    monkeypatch.chdir(tmp_path)
+    Path("codes.json").touch()
+    find_spec = mocker.spy(importlib.util, "find_spec")
+
+    with pytest.raises(ValueError, match="neither a valid directory path nor a discoverable Python module"):
+        CachedJSONRuneObjectDeserializer(location, DummyRuneModel)
+    find_spec.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["missing_rune_7344", "missing_rune_7344.codes", "sys.codes"])
+def test_undiscoverable_module_names_raise_value_error(name: str):
+    with pytest.raises(ValueError, match="neither a valid directory path nor a discoverable Python module"):
+        CachedJSONRuneObjectDeserializer(name, DummyRuneModel)
+
+
+def test_missing_dependency_in_parent_package_propagates(tmp_path: Path, monkeypatch):
+    package = tmp_path / "rune_broken_package"
+    package.mkdir()
+    (package / "__init__.py").write_text("import missing_rune_dependency_7344\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    with pytest.raises(ModuleNotFoundError) as exc_info:
+        CachedJSONRuneObjectDeserializer("rune_broken_package.codes", DummyRuneModel)
+    assert exc_info.value.name == "missing_rune_dependency_7344"
+
+
+def test_load_from_zipped_package(tmp_path: Path, monkeypatch):
+    archive = tmp_path / "codes.zip"
+    with ZipFile(archive, "w") as package:
+        package.writestr("rune_zipped_codes/__init__.py", "")
+        package.writestr("rune_zipped_codes/data/__init__.py", "")
+        package.writestr("rune_zipped_codes/data/currency.json", '{"code": "EUR"}')
+    monkeypatch.syspath_prepend(str(archive))
+
+    try:
+        loader = CachedJSONRuneObjectDeserializer("rune_zipped_codes.data", DummyRuneModel)
+        assert loader.load("currency").data == {"code": "EUR"}
+    finally:
+        sys.modules.pop("rune_zipped_codes.data", None)
+        sys.modules.pop("rune_zipped_codes", None)
+
 
 def test_init_with_valid_path_string(tmp_path: Path):
     """Validates the deserializer correctly handles a valid filesystem path provided as a string."""

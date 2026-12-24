@@ -31,3 +31,4 @@ src/rune_runtime.egg-info
 
 # local scratch files
 /.tmp/
+AGENTS.md

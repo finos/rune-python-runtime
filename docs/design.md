@@ -18,6 +18,13 @@ construct and validate objects, execute shared operations, manage references, an
 read and write Rune JSON. Changes to this contract may require corresponding
 generator changes and regeneration of model packages.
 
+The runtime modules list their public imports in `__all__`. Generated code
+also imports internal helpers explicitly, including `_rune_cow` and
+`_rune_resolve_attr`. The [runtime fixture](../test/fixtures/README.md)
+shows the imports and annotation helpers expected after the rename. Packages
+generated with the previous helper names need regeneration before using this
+runtime.
+
 ## Main components
 
 | Component | Responsibility |

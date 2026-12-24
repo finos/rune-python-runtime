@@ -1,8 +1,16 @@
 '''Tests of various rune runtime functions'''
 import datetime
-from rune.runtime.utils import (rune_join, rune_all_elements, rune_count, rune_filter,
-                                rune_resolve_attr, rune_attr_exists,
-                                rune_flatten_list)
+
+from rune.runtime.utils import (
+    _rune_all_elements,
+    _rune_attr_exists,
+    _rune_count,
+    _rune_filter,
+    _rune_flatten_list,
+    _rune_join,
+    _rune_resolve_attr,
+)
+
 # pylint: disable=invalid-name
 
 
@@ -22,17 +30,17 @@ def test_binary_operations():
 
     self = T()
     # equals
-    res = rune_all_elements(self.eventType, "=", "CLRG")
+    res = _rune_all_elements(self.eventType, "=", "CLRG")
     assert res
     res = self.eventType == "CLRG"
     assert res
     # not_equals
-    res = not rune_all_elements(self.actionType, "=", "NEWT")
+    res = not _rune_all_elements(self.actionType, "=", "NEWT")
     assert not res
     res = self.actionType != "NEWT"
     assert not res
     # greater than
-    res = rune_all_elements(self.openTradeStates, ">", 1)
+    res = _rune_all_elements(self.openTradeStates, ">", 1)
     assert res
 
 
@@ -46,7 +54,7 @@ def test_count_operation():
             self.closedTradeStates = 1
 
     self = T()
-    res = rune_count(self.openTradeStates)
+    res = _rune_count(self.openTradeStates)
     assert res == 2
 
 
@@ -76,10 +84,10 @@ def test_filter_operation_currency():
             self.quantities = [self.quantity1, self.quantity2]
 
     self = T()
-    res = rune_filter(
-        rune_resolve_attr(self, "quantities"),
-        lambda item: rune_attr_exists(
-            rune_resolve_attr(rune_resolve_attr(item, "unit"), "currency"
+    res = _rune_filter(
+        _rune_resolve_attr(self, "quantities"),
+        lambda item: _rune_attr_exists(
+            _rune_resolve_attr(_rune_resolve_attr(item, "unit"), "currency"
                                  )))
 
     assert len(res) == 1
@@ -93,7 +101,7 @@ def test_distinct_operation():
             self.businessCenterEnums = ["A", "B", "B", "C"]
 
     self = T()
-    res = set(rune_resolve_attr(self, "businessCenterEnums"))
+    res = set(_rune_resolve_attr(self, "businessCenterEnums"))
     assert len(res) == 3
 
 
@@ -166,7 +174,7 @@ def test_flatten_operation():
             ]
 
     self = T()
-    res = rune_flatten_list(self.adjustedValuationDates)
+    res = _rune_flatten_list(self.adjustedValuationDates)
     assert len(res) == 4
 
 
@@ -190,7 +198,7 @@ def test_join_operation():
             self.businessCenters = ['AEAB', 'BBBR', 'INKO']
 
     self = T()
-    res = rune_join(self.businessCenters, 'CAVA')
+    res = _rune_join(self.businessCenters, 'CAVA')
     assert 'CAVA' in res
 
 

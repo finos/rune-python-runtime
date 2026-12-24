@@ -9,16 +9,16 @@ its way to a Decimal, which would change values beyond about 15 to 17
 significant digits without an error.
 '''
 import datetime
+import json
 from decimal import Decimal
 from enum import Enum
-import json
 from typing import Annotated, Optional
 
 import pytest
 from pydantic import ConfigDict, Field
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.metadata import EnumWithMetaMixin, NumberWithMeta
+from rune.runtime.metadata import NumberWithMeta, _EnumWithMetaMixin
 
 # The classes below are what rune-python-generator produces from this model:
 #
@@ -69,7 +69,7 @@ class NumberList(BaseDataClass):
 class NumberWithScheme(BaseDataClass):
     '''number attribute with metadata'''
     model_config = ConfigDict(defer_build=True)
-    amount: Annotated[NumberWithMeta, NumberWithMeta.serializer(), NumberWithMeta.validator(('@scheme', ))] = Field(..., description='')
+    amount: Annotated[NumberWithMeta, NumberWithMeta._serializer(), NumberWithMeta._validator(('@scheme', ))] = Field(..., description='')
 
 
 class IntAttribute(BaseDataClass):
@@ -85,7 +85,7 @@ class DatedAmount(BaseDataClass):
     amount: Optional[Decimal] = Field(None, description='')
 
 
-class Colour(EnumWithMetaMixin, Enum):
+class Colour(_EnumWithMetaMixin, Enum):
     BLUE = "Blue"
     RED = "Red"
 
