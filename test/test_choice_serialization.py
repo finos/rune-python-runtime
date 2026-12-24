@@ -3,11 +3,11 @@
 
 """Wire-format choices use generated dispatch; Python construction uses fields."""
 import datetime
-from decimal import Decimal
-from enum import Enum
 import json
 import sys
 import types
+from decimal import Decimal
+from enum import Enum
 from typing import Annotated, ClassVar
 
 import pytest
@@ -15,12 +15,12 @@ from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic_core import PydanticSerializationError
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.conditions import rune_condition
-from rune.runtime.cow import rune_cow
-from rune.runtime.func_proxy import rune_finalize_return
-from rune.runtime.metadata import BaseReference, EnumWithMetaMixin, StrWithMeta
+from rune.runtime.conditions import _rune_condition
+from rune.runtime.cow import _rune_cow
+from rune.runtime.func_proxy import _rune_finalize_return
+from rune.runtime.metadata import StrWithMeta, _BaseReference, _EnumWithMetaMixin
 from rune.runtime.object_builder import ObjectBuilder
-from rune.runtime.utils import rune_check_one_of
+from rune.runtime.utils import _rune_check_one_of
 
 NS = 'test_choice_serialization'
 
@@ -34,7 +34,7 @@ class Keyed(BaseDataClass):
 class A(BaseDataClass):
     _FQRTN: ClassVar[str] = f'{NS}.A'
     value: str
-    keyed: Annotated[Keyed | None, Keyed.serializer(), Keyed.validator()] = None
+    keyed: Annotated[Keyed | None, Keyed._serializer(), Keyed._validator()] = None
 
 
 class B(BaseDataClass):
@@ -56,9 +56,9 @@ class Choice(BaseDataClass):
     _RUNE_CHOICE: ClassVar[bool] = True
     _CHOICE_DISPATCH: ClassVar[dict[str, str]] = {}
 
-    @rune_condition
+    @_rune_condition
     def exactly_one_option(self):
-        return rune_check_one_of(self, *type(self).model_fields, necessity=True)
+        return _rune_check_one_of(self, *type(self).model_fields, necessity=True)
 
 
 _A, _B, _C, _D, _Keyed = A, B, C, D, Keyed
@@ -111,7 +111,7 @@ class ChoiceBasic(Choice):
     date: datetime.date | None = None
 
 
-class Currency(EnumWithMetaMixin, Enum):
+class Currency(_EnumWithMetaMixin, Enum):
     USD = 'USD'
     EUR = 'EUR'
 
@@ -121,10 +121,10 @@ class ChoiceBasicMeta(Choice):
     _CHOICE_DISPATCH: ClassVar[dict[str, str]] = {
         'string': 'string', f'{NS}.Currency': 'currency',
     }
-    string: Annotated[StrWithMeta | None, StrWithMeta.serializer(),
-                      StrWithMeta.validator(('@scheme', '@key:scoped'))] = None
-    currency: Annotated[Currency | None, Currency.serializer(),
-                        Currency.validator(('@scheme',))] = None
+    string: Annotated[StrWithMeta | None, StrWithMeta._serializer(),
+                      StrWithMeta._validator(('@scheme', '@key:scoped'))] = None
+    currency: Annotated[Currency | None, Currency._serializer(),
+                        Currency._validator(('@scheme',))] = None
 
 
 class ChoiceLocated(Choice):
@@ -133,8 +133,8 @@ class ChoiceLocated(Choice):
         f'{NS}.ChoiceAB': 'ChoiceAB', f'{NS}.A': 'ChoiceAB',
         f'{NS}.B': 'ChoiceAB', 'string': 'string',
     }
-    ChoiceAB: Annotated[_ChoiceAB | None, _ChoiceAB.serializer(),
-                        _ChoiceAB.validator(('@key:scoped',))] = None
+    ChoiceAB: Annotated[_ChoiceAB | None, _ChoiceAB._serializer(),
+                        _ChoiceAB._validator(('@key:scoped',))] = None
     string: str | None = None
     _KEY_REF_CONSTRAINTS: ClassVar[dict[str, set[str]]] = {'ChoiceAB': {'@key:scoped'}}
 
@@ -142,8 +142,8 @@ class ChoiceLocated(Choice):
 class ChoiceReference(Choice):
     _FQRTN: ClassVar[str] = f'{NS}.ChoiceReference'
     _CHOICE_DISPATCH: ClassVar[dict[str, str]] = {f'{NS}.Keyed': 'Keyed'}
-    Keyed: Annotated[_Keyed | BaseReference | None, _Keyed.serializer(),
-                     _Keyed.validator(('@ref', '@ref:external'))] = None
+    Keyed: Annotated[_Keyed | _BaseReference | None, _Keyed._serializer(),
+                     _Keyed._validator(('@ref', '@ref:external'))] = None
     _KEY_REF_CONSTRAINTS: ClassVar[dict[str, set[str]]] = {'Keyed': {'@ref', '@ref:external'}}
 
 
@@ -152,32 +152,32 @@ class ChoiceChoiceReference(Choice):
     _CHOICE_DISPATCH: ClassVar[dict[str, str]] = {
         f'{NS}.ChoiceAB': 'ChoiceAB', f'{NS}.A': 'ChoiceAB', f'{NS}.B': 'ChoiceAB',
     }
-    ChoiceAB: Annotated[_ChoiceAB | BaseReference | None, _ChoiceAB.serializer(),
-                        _ChoiceAB.validator(('@ref:scoped',))] = None
+    ChoiceAB: Annotated[_ChoiceAB | _BaseReference | None, _ChoiceAB._serializer(),
+                        _ChoiceAB._validator(('@ref:scoped',))] = None
     _KEY_REF_CONSTRAINTS: ClassVar[dict[str, set[str]]] = {'ChoiceAB': {'@ref:scoped'}}
 
 
 class Root(BaseDataClass):
     _FQRTN: ClassVar[str] = f'{NS}.Root'
     data: ChoiceAB | None = None
-    hooked: Annotated[ChoiceAB | None, ChoiceAB.serializer(), ChoiceAB.validator()] = None
+    hooked: Annotated[ChoiceAB | None, ChoiceAB._serializer(), ChoiceAB._validator()] = None
     tree: ChoiceTree | None = None
     deep: ChoiceDeep | None = None
     basic: ChoiceBasic | None = None
     basic_meta: ChoiceBasicMeta | None = None
-    entries: Annotated[list[ChoiceAB | BaseReference | None] | None,
-                       ChoiceAB.serializer(), ChoiceAB.validator(('@ref:scoped',))] = None
-    located: Annotated[ChoiceAB | None, ChoiceAB.serializer(),
-                       ChoiceAB.validator(('@key:scoped',))] = None
+    entries: Annotated[list[ChoiceAB | _BaseReference | None] | None,
+                       ChoiceAB._serializer(), ChoiceAB._validator(('@ref:scoped',))] = None
+    located: Annotated[ChoiceAB | None, ChoiceAB._serializer(),
+                       ChoiceAB._validator(('@key:scoped',))] = None
     located_option: ChoiceLocated | None = None
-    referenced_option: Annotated[ChoiceReference | None, ChoiceReference.serializer(),
-                                 ChoiceReference.validator()] = None
+    referenced_option: Annotated[ChoiceReference | None, ChoiceReference._serializer(),
+                                 ChoiceReference._validator()] = None
     referenced_choice_option: ChoiceChoiceReference | None = None
-    choice_ref: Annotated[ChoiceAB | BaseReference | None, ChoiceAB.serializer(),
-                          ChoiceAB.validator(('@ref:scoped',))] = None
-    keyed: Annotated[Keyed | None, Keyed.serializer(), Keyed.validator()] = None
-    keyed_ref: Annotated[Keyed | BaseReference | None, Keyed.serializer(),
-                         Keyed.validator(('@ref', '@ref:external'))] = None
+    choice_ref: Annotated[ChoiceAB | _BaseReference | None, ChoiceAB._serializer(),
+                          ChoiceAB._validator(('@ref:scoped',))] = None
+    keyed: Annotated[Keyed | None, Keyed._serializer(), Keyed._validator()] = None
+    keyed_ref: Annotated[Keyed | _BaseReference | None, Keyed._serializer(),
+                         Keyed._validator(('@ref', '@ref:external'))] = None
     _KEY_REF_CONSTRAINTS: ClassVar[dict[str, set[str]]] = {
         'entries': {'@ref:scoped'}, 'located': {'@key:scoped'},
         'choice_ref': {'@ref:scoped'}, 'keyed_ref': {'@ref', '@ref:external'},
@@ -338,7 +338,7 @@ def test_builders_and_function_returns_materialize_choices():
     assert direct.to_model().A.value == 'foo'
     parent = ObjectBuilder(Root)
     parent.deep.tree.ChoiceCD.D.value = 'bar'
-    result = rune_finalize_return(parent)
+    result = _rune_finalize_return(parent)
     assert isinstance(result, Root)
     assert result.deep.tree.ChoiceCD.D.value == 'bar'
 
@@ -414,7 +414,7 @@ def test_choice_option_cache_is_invalidated_by_model_rebuild():
         model_config = ConfigDict(defer_build=True)
         _FQRTN: ClassVar[str] = f'{NS}.Deferred'
         _CHOICE_DISPATCH: ClassVar[dict[str, str]] = {f'{NS}.A': 'value'}
-        value: 'Late | None' = None
+        value: 'Late | None' = None  # noqa: F821 - supplied to model_rebuild below
 
     Deferred.model_rebuild(_types_namespace={'Late': A})
     assert Deferred(value=A(value='a')).model_dump(exclude_none=True)['@type'] == f'{NS}.A'
@@ -499,7 +499,7 @@ def test_choice_field_metadata_stays_in_its_field_wrapper():
 
 def test_copy_on_write_choices_still_construct_without_mutating_source():
     original = ChoiceAB(A=A(value='original'))
-    proxy = rune_cow(original)
+    proxy = _rune_cow(original)
     proxy.A.value = 'changed'
     restored = ChoiceAB.model_validate(proxy)
     assert restored.A.value == 'changed'

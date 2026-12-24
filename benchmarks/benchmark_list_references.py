@@ -14,6 +14,7 @@ import json
 import platform
 import sys
 import timeit
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -32,21 +33,22 @@ def main() -> None:
     sys.path.insert(0, str(source.resolve()))
 
     import pydantic
+
     from rune.runtime.base_data_class import BaseDataClass
-    from rune.runtime.metadata import BaseReference
+    from rune.runtime.metadata import _BaseReference
 
     class Party(BaseDataClass):
-        _ALLOWED_METADATA = {'@key', '@key:external'}
+        _ALLOWED_METADATA = {'@key', '@key:external'}  # noqa: RUF012 - generated Pydantic private attribute
         name: str
 
     class PlainBook(BaseDataClass):
-        parties: Annotated[list[Party], Party.serializer(), Party.validator(('@key:external',))]
-        items: Annotated[list[Party], Party.serializer(), Party.validator()]
+        parties: Annotated[list[Party], Party._serializer(), Party._validator(('@key:external',))]
+        items: Annotated[list[Party], Party._serializer(), Party._validator()]
 
     class ReferenceBook(BaseDataClass):
-        parties: Annotated[list[Party], Party.serializer(), Party.validator(('@key:external',))]
-        items: Annotated[list[Party | BaseReference], Party.serializer(), Party.validator(('@ref:external',))]
-        _KEY_REF_CONSTRAINTS = {'items': {'@ref:external'}}
+        parties: Annotated[list[Party], Party._serializer(), Party._validator(('@key:external',))]
+        items: Annotated[list[Party | _BaseReference], Party._serializer(), Party._validator(('@ref:external',))]
+        _KEY_REF_CONSTRAINTS = {'items': {'@ref:external'}}  # noqa: RUF012 - generated Pydantic private attribute
 
     data = {
         'parties': [{'@key:external': f'p{i}', 'name': f'Party {i}'} for i in range(args.size)],
@@ -64,15 +66,15 @@ def main() -> None:
         encoded = json.dumps(payload)
         model = model_type.rune_deserialize(encoded, validate_model=False)
         operations = {
-            'read': lambda: model_type.rune_deserialize(encoded, validate_model=False),
-            'write': lambda: model.rune_serialize(validate_model=False),
+            'read': partial(model_type.rune_deserialize, encoded, validate_model=False),
+            'write': partial(model.rune_serialize, validate_model=False),
             'validate': model.validate_model,
         }
         measurements = {}
         for operation, call in operations.items():
             try:
                 call()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report failures per operation across revisions
                 measurements[operation] = {'error': f'{type(error).__name__}: {error}'}
                 continue
             timings = []

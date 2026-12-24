@@ -6,7 +6,7 @@ from typing import Any
 
 from rune.runtime.base_data_class import BaseDataClass, _rune_json_input
 from rune.runtime.reference_list import _ReferenceList
-from rune.runtime.utils import rune_mangle_name
+from rune.runtime.utils import _rune_mangle_name
 
 __all__ = ['ObjectBuilder']
 
@@ -24,10 +24,10 @@ class ObjectBuilder:
         object.__setattr__(self, '_model_cls', model_cls)
         if initial:
             for k, v in initial.items():
-                self._data[rune_mangle_name(k)] = v
+                self._data[_rune_mangle_name(k)] = v
 
     def __getattr__(self, name):
-        name = rune_mangle_name(name)
+        name = _rune_mangle_name(name)
         if name in self._data:
             return self._data[name]
         return _PathDraft(self, [name])
@@ -36,7 +36,7 @@ class ObjectBuilder:
         if name.startswith('_'):
             object.__setattr__(self, name, value)
             return
-        name = rune_mangle_name(name)
+        name = _rune_mangle_name(name)
         self._data[name] = value
 
     def __getitem__(self, key):
@@ -46,7 +46,7 @@ class ObjectBuilder:
         self._data[key] = value
 
     def _rune_get_attr(self, attrib: str):
-        # "attrib" is already mangled by rune_resolve_attr.
+        # "attrib" is already mangled by _rune_resolve_attr.
         return self._data.get(attrib)
 
     def to_dict(self) -> dict[str, Any]:
@@ -79,7 +79,7 @@ class ObjectBuilder:
         if isinstance(value, dict):
             return {k: cls._normalize(v) for k, v in value.items()}
         if isinstance(value, _ReferenceList):
-            return value.with_values(cls._normalize(v) for v in value)
+            return value._with_values(cls._normalize(v) for v in value)
         if isinstance(value, list):
             return [cls._normalize(v) for v in value]
         if isinstance(value, tuple):
@@ -101,14 +101,14 @@ class _PathDraft:
         object.__setattr__(self, '_path', path)
 
     def __getattr__(self, name):
-        name = rune_mangle_name(name)
+        name = _rune_mangle_name(name)
         return _PathDraft(self._root, self._path + [name])
 
     def __setattr__(self, name, value):
         if name in ('_root', '_path'):
             object.__setattr__(self, name, value)
             return
-        name = rune_mangle_name(name)
+        name = _rune_mangle_name(name)
         node = self._root
         for seg in self._path:
             child = node._data.get(seg)

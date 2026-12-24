@@ -10,9 +10,9 @@ import pytest
 
 from rune.runtime import utils
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.cow import rune_cow
+from rune.runtime.cow import _rune_cow
 from rune.runtime.object_builder import ObjectBuilder
-from rune.runtime.utils import rune_attr_exists, rune_only_exists, rune_resolve_attr
+from rune.runtime.utils import _rune_attr_exists, _rune_only_exists, _rune_resolve_attr
 
 
 class _BaseState(BaseDataClass):
@@ -35,8 +35,9 @@ class _StateHolder(BaseDataClass):
 _STATE_ATTRIBUTES = ('before', 'after', 'other')
 
 
-def test_only_exists_is_exported_for_generated_code():
-    assert 'rune_only_exists' in utils.__all__
+def test_only_exists_is_internal():
+    assert '_rune_only_exists' not in utils.__all__
+    assert not hasattr(utils, 'rune_only_exists')
 
 
 @pytest.mark.parametrize(('values', 'required', 'expected'), [
@@ -53,14 +54,14 @@ def test_only_exists_is_exported_for_generated_code():
 def test_only_exists_requires_exactly_the_requested_attributes(values, required, expected):
     holder = _StateHolder(bar=_State(**values))
 
-    assert rune_only_exists(rune_resolve_attr(holder, 'bar'), _STATE_ATTRIBUTES, required) is expected
+    assert _rune_only_exists(_rune_resolve_attr(holder, 'bar'), _STATE_ATTRIBUTES, required) is expected
 
 
 def test_only_exists_ignores_subtype_fields_and_checks_inherited_fields():
     state = _ExtendedState(before=1, extra=2)
 
-    assert rune_only_exists(state, _STATE_ATTRIBUTES, ('before',)) is True
-    assert rune_only_exists(state, _STATE_ATTRIBUTES, ('before', 'extra')) is False
+    assert _rune_only_exists(state, _STATE_ATTRIBUTES, ('before',)) is True
+    assert _rune_only_exists(state, _STATE_ATTRIBUTES, ('before', 'extra')) is False
 
 
 def test_only_exists_resolves_mangled_model_attributes():
@@ -68,12 +69,12 @@ def test_only_exists_resolves_mangled_model_attributes():
         rune_attr_class: int | None = None
         after: int | None = None
 
-    assert rune_only_exists(_MangledState(rune_attr_class=0), ('class', 'after'), ('class',)) is True
+    assert _rune_only_exists(_MangledState(rune_attr_class=0), ('class', 'after'), ('class',)) is True
 
 
 def test_only_exists_resolves_mangled_function_frame_locals():
     def condition(rune_attr_class, after=None):
-        return rune_only_exists(inspect.currentframe(), ('class', 'after'), ('class',))
+        return _rune_only_exists(inspect.currentframe(), ('class', 'after'), ('class',))
 
     assert condition(0) is True
     assert condition(0, 1) is False
@@ -89,12 +90,12 @@ def test_only_exists_checks_each_list_item_using_the_same_name_sets(states, expe
     all_attrs = iter(('before', 'after', 'other', 'before'))
     required = iter(('after', 'before', 'before'))
 
-    assert rune_only_exists(parents, all_attrs, required) is expected
+    assert _rune_only_exists(parents, all_attrs, required) is expected
 
 
 @pytest.mark.parametrize('parent', [None, [], [None]])
 def test_only_exists_rejects_absent_parents_even_with_no_required_fields(parent):
-    assert rune_only_exists(parent, _STATE_ATTRIBUTES, ()) is False
+    assert _rune_only_exists(parent, _STATE_ATTRIBUTES, ()) is False
 
 
 @pytest.mark.parametrize(('value', 'expected'), [
@@ -109,7 +110,7 @@ def test_only_exists_rejects_absent_parents_even_with_no_required_fields(parent)
     ('', True),
 ])
 def test_only_exists_checks_list_contents_and_scalar_presence(value, expected):
-    assert rune_only_exists({'value': value}, ('value',), ('value',)) is expected
+    assert _rune_only_exists({'value': value}, ('value',), ('value',)) is expected
 
 
 def test_only_exists_counts_a_model_as_set_like_exists():
@@ -117,18 +118,18 @@ def test_only_exists_counts_a_model_as_set_like_exists():
     populated_holder = _StateHolder()
     populated_holder.bar = _ExtendedState(extra=0)
 
-    assert rune_only_exists({'state': empty_holder, 'items': [None]}, ('state', 'items'), ('state',)) is True
-    assert rune_only_exists({'state': empty_holder, 'items': [None]}, ('state', 'items'), ()) is False
-    assert rune_only_exists(rune_cow(populated_holder), ('bar',), ('bar',)) is True
-    assert rune_attr_exists(empty_holder) is True
-    assert rune_attr_exists([None]) is True
+    assert _rune_only_exists({'state': empty_holder, 'items': [None]}, ('state', 'items'), ('state',)) is True
+    assert _rune_only_exists({'state': empty_holder, 'items': [None]}, ('state', 'items'), ()) is False
+    assert _rune_only_exists(_rune_cow(populated_holder), ('bar',), ('bar',)) is True
+    assert _rune_attr_exists(empty_holder) is True
+    assert _rune_attr_exists([None]) is True
 
 
 def test_only_exists_agrees_with_exists_for_an_empty_model():
     holder = _StateHolder(bar=_State())
 
-    assert rune_attr_exists(holder.bar) is True
-    assert rune_only_exists(holder, ('bar',), ('bar',)) is True
+    assert _rune_attr_exists(holder.bar) is True
+    assert _rune_only_exists(holder, ('bar',), ('bar',)) is True
 
 
 def test_only_exists_counts_an_empty_model_as_set_alone_and_in_a_list():
@@ -136,42 +137,42 @@ def test_only_exists_counts_an_empty_model_as_set_alone_and_in_a_list():
         a: _State | None = None
         items: list[_State] | None = None
 
-    assert rune_only_exists(_Outer(a=_State()), ('a', 'items'), ('a',)) is True
-    assert rune_only_exists(_Outer(items=[_State()]), ('a', 'items'), ('items',)) is True
+    assert _rune_only_exists(_Outer(a=_State()), ('a', 'items'), ('a',)) is True
+    assert _rune_only_exists(_Outer(items=[_State()]), ('a', 'items'), ('items',)) is True
 
 
 def test_only_exists_uses_draft_field_values():
     draft = ObjectBuilder(bar=ObjectBuilder(before=None))
 
-    assert rune_only_exists(draft, ('bar',), ()) is True
+    assert _rune_only_exists(draft, ('bar',), ()) is True
     draft.bar.before = 0
-    assert rune_only_exists(draft, ('bar',), ('bar',)) is True
+    assert _rune_only_exists(draft, ('bar',), ('bar',)) is True
 
 
 def test_only_exists_handles_cycles_when_checking_nested_drafts_for_data():
     draft = ObjectBuilder()
     draft.child = draft
 
-    assert rune_only_exists({'node': draft}, ('node',), ()) is True
+    assert _rune_only_exists({'node': draft}, ('node',), ()) is True
     draft.value = 0
-    assert rune_only_exists({'node': draft}, ('node',), ('node',)) is True
+    assert _rune_only_exists({'node': draft}, ('node',), ('node',)) is True
 
 
 def test_only_exists_counts_an_empty_draft_as_absent_and_a_populated_draft_as_set():
-    assert rune_only_exists({'draft': ObjectBuilder()}, ('draft',), ()) is True
-    assert rune_only_exists({'draft': ObjectBuilder(before=0)}, ('draft',), ('draft',)) is True
-    assert rune_only_exists({'draft': ObjectBuilder(before=None)}, ('draft',), ('draft',)) is False
+    assert _rune_only_exists({'draft': ObjectBuilder()}, ('draft',), ()) is True
+    assert _rune_only_exists({'draft': ObjectBuilder(before=0)}, ('draft',), ('draft',)) is True
+    assert _rune_only_exists({'draft': ObjectBuilder(before=None)}, ('draft',), ('draft',)) is False
 
 
 def test_only_exists_counts_a_model_inside_a_draft_as_set():
     draft = ObjectBuilder(bar=_State())
 
-    assert rune_only_exists({'draft': draft}, ('draft',), ('draft',)) is True
+    assert _rune_only_exists({'draft': draft}, ('draft',), ('draft',)) is True
 
 
 @pytest.mark.parametrize('parent', [None, [], _State(), _State(before=1, other=2)])
 def test_only_exists_returns_false_without_logging(parent, caplog):
     with caplog.at_level(logging.DEBUG, logger=utils.__name__):
-        assert rune_only_exists(parent, _STATE_ATTRIBUTES, ('before',)) is False
+        assert _rune_only_exists(parent, _STATE_ATTRIBUTES, ('before',)) is False
 
     assert not caplog.records

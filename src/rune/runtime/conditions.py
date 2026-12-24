@@ -2,6 +2,8 @@
 from collections import defaultdict
 from typing import Any
 
+__all__ = ['ConditionViolationError']
+
 _CONDITIONS_REGISTRY: defaultdict[str, dict[str, Any]] = defaultdict(dict)
 
 
@@ -9,7 +11,7 @@ class ConditionViolationError(ValueError):
     '''Exception thrown on violation of a constraint'''
 
 
-def rune_condition(condition):
+def _rune_condition(condition):
     '''Wrapper to register all constraint functions in the global registry'''
     path_components = condition.__qualname__.split('.')
     path = '.'.join([condition.__module__ or ''] + path_components[:-1])
@@ -19,7 +21,7 @@ def rune_condition(condition):
     return condition
 
 
-def rune_local_condition(registry: dict):
+def _rune_local_condition(registry: dict):
     '''Registers a condition function in a local registry.'''
 
     def decorator(condition):
@@ -32,7 +34,7 @@ def rune_local_condition(registry: dict):
     return decorator
 
 
-def rune_execute_local_conditions(registry: dict, cond_type: str):
+def _rune_execute_local_conditions(registry: dict, cond_type: str):
     '''Executes all registered in a local registry.'''
     for condition_path, condition_func in registry.items():
         if not condition_func():
@@ -40,13 +42,13 @@ def rune_execute_local_conditions(registry: dict, cond_type: str):
                 f"{cond_type} '{condition_path}' failed.")
 
 
-def get_conditions(cls, base_class) -> list:
+def _get_conditions(cls, base_class) -> list:
     '''returns the conditions registered for the passed in class'''
     res = []
     index = cls.__mro__.index(base_class)
     for c in reversed(cls.__mro__[:index]):
         fqcn = _fqcn(c)
-        res += [('.'.join([fqcn, k]), v)
+        res += [(f'{fqcn}.{k}', v)
                 for k, v in _CONDITIONS_REGISTRY.get(fqcn, {}).items()]
     return res
 

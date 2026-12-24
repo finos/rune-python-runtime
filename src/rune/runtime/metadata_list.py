@@ -10,6 +10,8 @@ from collections.abc import Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any, Self, SupportsIndex
 
+__all__: list[str] = []
+
 if TYPE_CHECKING:
     from rune.runtime.base_data_class import BaseDataClass
     from rune.runtime.metadata import _MetadataRule
@@ -17,7 +19,7 @@ if TYPE_CHECKING:
 
 def _watch_new_keys(undo: ExitStack, owner: BaseDataClass, incoming: dict) -> None:
     '''Only new entries can be merged. A scoped key can stop below the root.'''
-    from rune.runtime.metadata import RUNE_OBJ_MAPS
+    from rune.runtime.metadata import _RUNE_OBJ_MAPS
 
     parent = owner
     seen = set()
@@ -25,9 +27,9 @@ def _watch_new_keys(undo: ExitStack, owner: BaseDataClass, incoming: dict) -> No
         if id(parent) in seen:
             raise ValueError('Cycle in Rune containment parents')
         seen.add(id(parent))
-        maps = parent.__dict__.get(RUNE_OBJ_MAPS)
+        maps = parent.__dict__.get(_RUNE_OBJ_MAPS)
         if maps is None:
-            undo.callback(parent.__dict__.pop, RUNE_OBJ_MAPS, None)  # type: ignore
+            undo.callback(parent.__dict__.pop, _RUNE_OBJ_MAPS, None)  # type: ignore
         else:
             for kind, additions in incoming.items():
                 if kind not in maps:
@@ -36,7 +38,7 @@ def _watch_new_keys(undo: ExitStack, owner: BaseDataClass, incoming: dict) -> No
                     for key in additions:
                         if key not in maps[kind]:
                             undo.callback(maps[kind].pop, key, None)
-        parent = parent.get_rune_parent()
+        parent = parent._get_rune_parent()
 
 
 class _MetadataList(list):
@@ -54,27 +56,27 @@ class _MetadataList(list):
     def _inline(self, value: Any, previous: Any = None) -> Any:
         if self._converter is None:
             return value
-        from rune.runtime.metadata import BaseReference
+        from rune.runtime.metadata import _BaseReference
 
-        if isinstance(value, BaseReference):
+        if isinstance(value, _BaseReference):
             # Match the field permission error used for a batch of references.
             raise ValueError(f'Reference not allowed for {self._field}')  # noqa: TRY004
-        return self._converter.convert(value, previous)
+        return self._converter._convert(value, previous)
 
     @staticmethod
     def _transfer(values: Iterable[Any]) -> Iterable[Any]:
         '''Read occurrence records before iteration through a COW source loses them.'''
         from rune.runtime.reference_list import _ReferenceList
-        from rune.runtime.utils import rune_unwrap_proxy
+        from rune.runtime.utils import _rune_unwrap_proxy
 
-        current = rune_unwrap_proxy(values)
+        current = _rune_unwrap_proxy(values)
         return current if isinstance(current, _ReferenceList) else values
 
     def _batch(self, values: Iterable[Any]) -> list:
         from rune.runtime.reference_list import _ReferenceList
 
         values = self._transfer(values)
-        if isinstance(values, _ReferenceList) and values.has_references():
+        if isinstance(values, _ReferenceList) and values._has_references():
             raise ValueError(f'Reference not allowed for {self._field}')
         return [self._inline(value) for value in values]
 
@@ -85,19 +87,23 @@ class _MetadataList(list):
         if owner is None or not children:
             yield
             return
-        from rune.runtime.metadata import PARENT_PROP, RUNE_OBJ_MAPS, BaseMetaDataMixin
+        from rune.runtime.metadata import (
+            _PARENT_PROP,
+            _RUNE_OBJ_MAPS,
+            _BaseMetaDataMixin,
+        )
 
         with ExitStack() as undo:
             for index, child in enumerate(children):
                 if references is not None and references[index] is not None:
                     continue
-                if not isinstance(child, BaseMetaDataMixin) or child.get_rune_parent() is not None:
+                if not isinstance(child, _BaseMetaDataMixin) or child._get_rune_parent() is not None:
                     continue
                 state = child.__dict__
-                undo.callback(state.pop, PARENT_PROP, None)
-                if (maps := state.get(RUNE_OBJ_MAPS)) is not None:
+                undo.callback(state.pop, _PARENT_PROP, None)
+                if (maps := state.get(_RUNE_OBJ_MAPS)) is not None:
                     # Parent wiring consumes the child's maps, including scoped keys.
-                    undo.callback(state.__setitem__, RUNE_OBJ_MAPS, maps.copy())
+                    undo.callback(state.__setitem__, _RUNE_OBJ_MAPS, maps.copy())
                     if maps:
                         _watch_new_keys(undo, owner, maps)
                 child._set_rune_parent(owner)

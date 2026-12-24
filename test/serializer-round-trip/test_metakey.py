@@ -23,11 +23,14 @@ type Root:
 '''
 import datetime
 import json
-from typing_extensions import Annotated, Optional
+from typing import Annotated, Optional
+
 import pytest
 from pydantic import Field
+
 from rune.runtime.base_data_class import BaseDataClass
 from rune.runtime.metadata import DateWithMeta
+
 try:
     # pylint: disable=unused-import
     # type: ignore
@@ -48,14 +51,14 @@ class NodeRef(BaseDataClass):
     # in the type definition with key!!
     typeA: Optional[Annotated[
         A,  # type: ignore
-        A.serializer(),
-        A.validator(('@key', ))]] = Field(None, description='')
+        A._serializer(),
+        A._validator(('@key', ))]] = Field(None, description='')
     # NOTE: the @key is generated for all instances of A as it is annotated
     # in the type definition with key!!
     aReference: Optional[Annotated[
         A,  # type: ignore
-        A.serializer(),
-        A.validator(('@key', '@ref'))]] = Field(None, description='')
+        A._serializer(),
+        A._validator(('@key', '@ref'))]] = Field(None, description='')
 
     _KEY_REF_CONSTRAINTS = {
         'aReference': {'@ref', '@ref:external'}
@@ -66,13 +69,13 @@ class AttributeRef(BaseDataClass):
     # type: ignore
     dateField: Optional[Annotated[  # type: ignore
         DateWithMeta,
-        DateWithMeta.serializer(),
-        DateWithMeta.validator(
+        DateWithMeta._serializer(),
+        DateWithMeta._validator(
             ('@key', '@key:external'))]] = Field(None, description='')
     dateReference: Optional[Annotated[  # type: ignore
         DateWithMeta,
-        DateWithMeta.serializer(),
-        DateWithMeta.validator(
+        DateWithMeta._serializer(),
+        DateWithMeta._validator(
             ('@ref', '@ref:external'))]] = Field(None, description='')
 
     _KEY_REF_CONSTRAINTS = {

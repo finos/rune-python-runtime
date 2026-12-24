@@ -1,7 +1,10 @@
-import pytest
+from copy import deepcopy
 from typing import Any
-from rune.runtime.object_builder import ObjectBuilder
+
+import pytest
+
 from rune.runtime.base_data_class import BaseDataClass
+from rune.runtime.object_builder import ObjectBuilder
 
 
 def test_basic_initialisation():
@@ -63,5 +66,34 @@ def test_to_model_with_basedataclass_property():
     assert obj.value == 11
     assert isinstance(obj.child, Child)
     assert obj.child.x == 7
+
+
+def test_builder_item_lookup_does_not_create_missing_paths():
+    draft = ObjectBuilder(**{'class': 'A'})
+    assert draft['rune_attr_class'] == 'A'
+    with pytest.raises(KeyError, match='missing'):
+        draft['missing']
+    assert draft.to_dict() == {'rune_attr_class': 'A'}
+
+
+def test_to_dict_normalizes_nested_containers_without_mutating_drafts():
+    child = ObjectBuilder(value=1)
+    draft = ObjectBuilder(groups={'a': ([child], child)})
+    data = draft.to_dict()
+    assert data == {'groups': {'a': ([{'value': 1}], {'value': 1})}}
+    child.value = 2
+    assert draft.groups['a'][1] is child
+    assert data['groups']['a'][0][0]['value'] == 1
+
+
+def test_deepcopy_keeps_shared_paths_within_the_copy():
+    child = ObjectBuilder(value=1)
+    draft = ObjectBuilder(left=child, right=child)
+    clone = deepcopy(draft)
+    clone.left.value = 2
+    assert clone.left is clone.right
+    assert clone.right.value == 2
+    assert draft.left is draft.right is child
+    assert child.value == 1
 
 # EOF

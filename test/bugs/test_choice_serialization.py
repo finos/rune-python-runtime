@@ -8,9 +8,9 @@ from typing import ClassVar
 import pytest
 from pydantic import ValidationError
 
-from rune.runtime.base_data_class import BaseDataClass, ROOT_CONTAINER
-from rune.runtime.conditions import ConditionViolationError, rune_condition
-from rune.runtime.utils import rune_check_one_of
+from rune.runtime.base_data_class import _ROOT_CONTAINER, BaseDataClass
+from rune.runtime.conditions import ConditionViolationError, _rune_condition
+from rune.runtime.utils import _rune_check_one_of
 
 
 class _ChoiceA(BaseDataClass):
@@ -26,9 +26,9 @@ class _ChoiceSerializationTest(BaseDataClass):
     A: _ChoiceA | None = None
     B: _ChoiceB | None = None
 
-    @rune_condition
+    @_rune_condition
     def condition_0_Choice(self) -> bool:
-        return rune_check_one_of(self, 'A', 'B', necessity=True)
+        return _rune_check_one_of(self, 'A', 'B', necessity=True)
 
 
 @pytest.fixture(params=[
@@ -45,7 +45,7 @@ def test_invalid_choice_serialization_raises_condition_violation(invalid_choice_
     with pytest.raises(ConditionViolationError, match='condition_0_Choice'):
         model.rune_serialize()
 
-    assert ROOT_CONTAINER not in model.__dict__
+    assert _ROOT_CONTAINER not in model.__dict__
 
 
 def test_invalid_choice_deserialization_raises_condition_violation(invalid_choice_data):
@@ -66,7 +66,7 @@ def test_valid_choice_serialization(data):
         '@version': '0.0.0',
         **data,
     }
-    assert ROOT_CONTAINER not in model.__dict__
+    assert _ROOT_CONTAINER not in model.__dict__
     assert model.model_dump(exclude_unset=True) == data
 
 
@@ -81,7 +81,7 @@ def test_invalid_choice_serialization_respects_validation_options(invalid_choice
     serialized = json.loads(model.rune_serialize(**options))
 
     assert {key: value for key, value in serialized.items() if not key.startswith('@')} == invalid_choice_data
-    assert ROOT_CONTAINER not in model.__dict__
+    assert _ROOT_CONTAINER not in model.__dict__
 
 
 def test_serialization_preserves_attribute_validation_error():
@@ -91,4 +91,4 @@ def test_serialization_preserves_attribute_validation_error():
     with pytest.raises(ValidationError, match='value'):
         model.rune_serialize()
 
-    assert ROOT_CONTAINER not in model.__dict__
+    assert _ROOT_CONTAINER not in model.__dict__

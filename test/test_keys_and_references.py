@@ -2,18 +2,23 @@
 import inspect
 import json
 from decimal import Decimal
-from typing import Optional
-from typing_extensions import Annotated
+from typing import Annotated, Optional
+
 import pytest
 from pydantic import ConfigDict, Field, InstanceOf, ValidationError, validate_call
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.cow import rune_cow
-from rune.runtime.func_proxy import replaceable
-from rune.runtime.metadata import BaseReference, KeyType, Reference
-from rune.runtime.metadata import NumberWithMeta, StrWithMeta
+from rune.runtime.cow import _rune_cow
+from rune.runtime.func_proxy import _replaceable
+from rune.runtime.metadata import (
+    KeyType,
+    NumberWithMeta,
+    Reference,
+    StrWithMeta,
+    _BaseReference,
+)
 from rune.runtime.object_builder import ObjectBuilder
-from rune.runtime.utils import rune_resolve_attr
+from rune.runtime.utils import _rune_resolve_attr
 
 
 class CashFlow(BaseDataClass):
@@ -50,14 +55,14 @@ class DummyLoan(BaseDataClass):
 class DummyLoan2(BaseDataClass):
     '''some more complex data structure'''
     loan: Annotated[CashFlow,
-                    CashFlow.serializer(),
-                    CashFlow.validator(
+                    CashFlow._serializer(),
+                    CashFlow._validator(
                         allowed_meta=('@key', '@key:external', '@ref:external',
                                       '@ref'))] = Field(
                                           ..., description='loaned amount')
     repayment: Annotated[CashFlow,
-                         CashFlow.serializer(),
-                         CashFlow.validator(
+                         CashFlow._serializer(),
+                         CashFlow._validator(
                              allowed_meta=('@key', '@key:external',
                                            '@ref:external', '@ref'))] = Field(
                                                ...,
@@ -81,7 +86,6 @@ class NamedLoan(DummyLoan2):
 
 class ExtendedNamedLoan(NamedLoan):
     '''Reference fields can be inherited through multiple levels.'''
-    pass
 
 
 class LoanBook(BaseDataClass):
@@ -93,14 +97,14 @@ class LoanBook(BaseDataClass):
 class DummyLoan3(BaseDataClass):
     '''number test class'''
     loan: Annotated[NumberWithMeta,
-                    NumberWithMeta.serializer(),
-                    NumberWithMeta.validator(
+                    NumberWithMeta._serializer(),
+                    NumberWithMeta._validator(
                         ('@key', '@key:external'))] = Field(...,
                                              description="Test amount",
                                              decimal_places=3)
     repayment: Annotated[NumberWithMeta,
-                         NumberWithMeta.serializer(),
-                         NumberWithMeta.validator(
+                         NumberWithMeta._serializer(),
+                         NumberWithMeta._validator(
                              ('@ref', '@ref:external'))] = Field(...,
                                                   description="Test amount",
                                                   decimal_places=3)
@@ -114,14 +118,14 @@ class DummyLoan3(BaseDataClass):
 class DummyLoan4(BaseDataClass):
     '''number test class'''
     loan: Annotated[NumberWithMeta,
-                    NumberWithMeta.serializer(),
-                    NumberWithMeta.validator(
+                    NumberWithMeta._serializer(),
+                    NumberWithMeta._validator(
                         ('@key', '@key:external'))] = Field(...,
                                              description="Test amount",
                                              decimal_places=3)
     repayment: Annotated[NumberWithMeta,
-                         NumberWithMeta.serializer(),
-                         NumberWithMeta.validator(
+                         NumberWithMeta._serializer(),
+                         NumberWithMeta._validator(
                              ('@ref', '@ref:external'))] = Field(...,
                                                   description="Test amount",
                                                   decimal_places=3, gt=0)
@@ -134,13 +138,13 @@ class DummyLoan4(BaseDataClass):
 class DummyTradeParties(BaseDataClass):
     '''number test class'''
     party1: Annotated[StrWithMeta,
-                      StrWithMeta.serializer(),
-                      StrWithMeta.validator(
+                      StrWithMeta._serializer(),
+                      StrWithMeta._validator(
                           ('@key',
                            '@key:external'))] = Field(..., description="cpty1")
     party2: Annotated[StrWithMeta,
-                      StrWithMeta.serializer(),
-                      StrWithMeta.validator(
+                      StrWithMeta._serializer(),
+                      StrWithMeta._validator(
                           ('@ref',
                            '@ref:external'))] = Field(..., description="cpty2")
 
@@ -167,12 +171,12 @@ class ObjectHolder(BaseDataClass):
 class DummyLoanInternalOnly(BaseDataClass):
     '''reference constraints limited to internal refs'''
     loan: Annotated[CashFlow,
-                    CashFlow.serializer(),
-                    CashFlow.validator(allowed_meta=('@ref', ))] = Field(
+                    CashFlow._serializer(),
+                    CashFlow._validator(allowed_meta=('@ref', ))] = Field(
                         ..., description='loaned amount')
     repayment: Annotated[CashFlow,
-                         CashFlow.serializer(),
-                         CashFlow.validator(allowed_meta=('@ref', ))] = Field(
+                         CashFlow._serializer(),
+                         CashFlow._validator(allowed_meta=('@ref', ))] = Field(
                              ..., description='repaid amount')
 
     _KEY_REF_CONSTRAINTS = {
@@ -205,23 +209,23 @@ class Holder(BaseDataClass):
     '''Reference field with the annotations emitted by the generator.'''
     model_config = ConfigDict(defer_build=True)
     party: Annotated[
-        Optional[Party | BaseReference],
-        Party.serializer(),
-        Party.validator(('@key', '@key:external', '@ref', '@ref:external')),
+        Optional[Party | _BaseReference],
+        Party._serializer(),
+        Party._validator(('@key', '@key:external', '@ref', '@ref:external')),
     ] = Field(None, description='')
     _KEY_REF_CONSTRAINTS = {
         'party': {'@key', '@key:external', '@ref', '@ref:external'},
     }
 
 
-@replaceable
+@_replaceable
 @validate_call
 def RefOne(p: InstanceOf[Party]) -> Holder:
     '''Reproduce the generated function from issue #73.'''
     self = inspect.currentframe()
-    p = rune_cow(p)
+    p = _rune_cow(p)
     h = ObjectBuilder(Holder)
-    h.party = Reference(rune_resolve_attr(self, "p"))
+    h.party = Reference(_rune_resolve_attr(self, "p"))
     return h
 
 
@@ -323,7 +327,7 @@ def test_ref_assign_from_cow_wrapped_object():
     '''test use a ref from a COW-wrapped object'''
     model = DummyLoan2(loan=CashFlow(currency='EUR', amount=100),
                        repayment=CashFlow(currency='EUR', amount=101))
-    model.repayment = Reference(rune_cow(model.loan))
+    model.repayment = Reference(_rune_cow(model.loan))
     assert id(model.loan) == id(model.repayment)
 
 
@@ -358,7 +362,7 @@ def test_ref_ext_assign_from_cow_wrapped_object():
     '''test use an external-key ref from a COW-wrapped object'''
     model = DummyLoan2(loan=CashFlow(currency='EUR', amount=100),
                        repayment=CashFlow(currency='EUR', amount=101))
-    model.repayment = Reference(rune_cow(model.loan), 'ext_key1')
+    model.repayment = Reference(_rune_cow(model.loan), 'ext_key1')
     assert id(model.loan) == id(model.repayment)
 
 
@@ -394,7 +398,7 @@ def test_ref_ext_assign_with_cow_wrapped_parent():
     model.loan.set_external_key('ext_key3', KeyType.EXTERNAL)
     model.repayment = Reference('ext_key3',
                                 key_type=KeyType.EXTERNAL,
-                                parent=rune_cow(model))
+                                parent=_rune_cow(model))
     assert id(model.loan) == id(model.repayment)
 
 
@@ -510,7 +514,7 @@ def test_reference_object_with_ext_key_defaults_external():
 def test_reference_cow_object_with_ext_key_defaults_external():
     '''COW-wrapped object refs should still register external keys'''
     cf = CashFlow(currency='EUR', amount=100)
-    ref = Reference(rune_cow(cf), 'ext_key1')
+    ref = Reference(_rune_cow(cf), 'ext_key1')
     assert ref.key_type == KeyType.EXTERNAL
     assert ref.target is cf
     assert cf.get_meta('@key:external') == 'ext_key1'
@@ -525,9 +529,9 @@ def test_reference_reuses_existing_external_key(wrapped, has_internal_key):
     cf.set_external_key('ext_key1')
     if has_internal_key:
         cf.get_or_create_key()
-    before = cf.serialise_meta()
+    before = cf._serialise_meta()
 
-    ref = Reference(rune_cow(cf) if wrapped else cf)
+    ref = Reference(_rune_cow(cf) if wrapped else cf)
     model = DummyLoan2(loan=cf, repayment=ref)
 
     assert ref.target is cf
@@ -537,7 +541,7 @@ def test_reference_reuses_existing_external_key(wrapped, has_internal_key):
     assert json.loads(model.rune_serialize())['repayment'] == {
         '@ref:external': 'ext_key1',
     }
-    assert cf.serialise_meta() == before
+    assert cf._serialise_meta() == before
 
 
 def test_as_key_uses_the_existing_external_key():
@@ -549,9 +553,9 @@ def test_as_key_uses_the_existing_external_key():
 def test_as_key_leaves_the_input_unchanged():
     '''Issue #73: an externally keyed input must not gain an internal key.'''
     party = _party_with_external_key()
-    before = party.serialise_meta()
+    before = party._serialise_meta()
     RefOne(party)
-    assert party.serialise_meta() == before
+    assert party._serialise_meta() == before
 
 
 @pytest.mark.parametrize('wrapped', [False, True], ids=['model', 'cow'])
@@ -559,14 +563,14 @@ def test_reference_reuses_existing_internal_key(wrapped):
     '''An existing internal key remains usable when no external key exists.'''
     cf = CashFlow(currency='EUR', amount=100)
     key = cf.get_or_create_key()
-    before = cf.serialise_meta()
+    before = cf._serialise_meta()
 
-    ref = Reference(rune_cow(cf) if wrapped else cf)
+    ref = Reference(_rune_cow(cf) if wrapped else cf)
 
     assert ref.target is cf
     assert ref.target_key == key
     assert ref.key_type is KeyType.INTERNAL
-    assert cf.serialise_meta() == before
+    assert cf._serialise_meta() == before
 
 
 @pytest.mark.parametrize('wrapped', [False, True], ids=['model', 'cow'])
@@ -578,7 +582,7 @@ def test_reference_explicit_internal_type_overrides_external_key(
     cf.set_external_key('ext_key1')
     key = cf.get_or_create_key() if has_internal_key else None
 
-    ref = Reference(rune_cow(cf) if wrapped else cf, key_type=KeyType.INTERNAL)
+    ref = Reference(_rune_cow(cf) if wrapped else cf, key_type=KeyType.INTERNAL)
 
     assert ref.target is cf
     assert ref.key_type is KeyType.INTERNAL

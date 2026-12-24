@@ -4,14 +4,14 @@ import sys
 import types
 
 from rune.runtime.native_registry import (
-    rune_attempt_register_native_functions,
+    _rune_attempt_register_native_functions,
+    _rune_execute_native,
     rune_deregister_native,
-    rune_execute_native,
 )
 
 
 def test_attempt_register_native_functions_custom_package():
-    registered = rune_attempt_register_native_functions(
+    registered = _rune_attempt_register_native_functions(
         ["native_registry.rune_register_native"],
         native_pacakge="rune.runtime",
         rune_namespace_prefix=None,
@@ -23,12 +23,12 @@ def test_attempt_register_native_functions_custom_package():
         return "ok"
 
     try:
-        rune_execute_native(
+        _rune_execute_native(
             "native_registry.rune_register_native",
             "test.custom.register",
             _sample,
         )
-        assert rune_execute_native("test.custom.register") == "ok"
+        assert _rune_execute_native("test.custom.register") == "ok"
     finally:
         rune_deregister_native("native_registry.rune_register_native")
         rune_deregister_native("test.custom.register")
@@ -36,7 +36,7 @@ def test_attempt_register_native_functions_custom_package():
 
 def test_attempt_register_native_functions_logs(caplog):
     with caplog.at_level(logging.WARNING):
-        rune_attempt_register_native_functions(
+        _rune_attempt_register_native_functions(
             [
                 "missingmodule.Foo",
                 "native_registry._NATIVE_REGISTRY",
@@ -53,7 +53,7 @@ def test_attempt_register_native_functions_logs(caplog):
 
 
 def test_attempt_register_native_functions_custom_package_short_native():
-    registered = rune_attempt_register_native_functions(
+    registered = _rune_attempt_register_native_functions(
         ["rune_register_native"],
         native_pacakge="rune.runtime.native_registry",
         rune_namespace_prefix=None,
@@ -65,12 +65,12 @@ def test_attempt_register_native_functions_custom_package_short_native():
         return "ok"
 
     try:
-        rune_execute_native(
+        _rune_execute_native(
             "rune_register_native",
             "test.custom.register",
             _sample,
         )
-        assert rune_execute_native("test.custom.register") == "ok"
+        assert _rune_execute_native("test.custom.register") == "ok"
     finally:
         rune_deregister_native("rune_register_native")
         rune_deregister_native("test.custom.register")
@@ -97,13 +97,13 @@ def test_attempt_register_native_functions_with_namespace_prefix(monkeypatch):
     native_module.NativeFunc = lambda n: n + 1
     monkeypatch.setitem(sys.modules, module_name, native_module)
 
-    registered = rune_attempt_register_native_functions(
+    registered = _rune_attempt_register_native_functions(
         ["cdm.event.common.functions.NativeFunc"],
         rune_namespace_prefix=prefix,
     )
 
     assert registered == ["cdm.event.common.functions.NativeFunc"]
     try:
-        assert rune_execute_native("cdm.event.common.functions.NativeFunc", 3) == 4
+        assert _rune_execute_native("cdm.event.common.functions.NativeFunc", 3) == 4
     finally:
         rune_deregister_native("cdm.event.common.functions.NativeFunc")

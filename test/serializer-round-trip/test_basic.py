@@ -31,9 +31,12 @@ type Root:
 '''
 import datetime
 from decimal import Decimal
-from typing import Optional, Annotated
+from typing import Annotated, Optional
+
 from pydantic import Field
+
 from rune.runtime.base_data_class import BaseDataClass
+
 # from rune.runtime.metadata import NumberWithMeta
 # pylint: disable=invalid-name
 
@@ -62,8 +65,8 @@ class BasicList(BaseDataClass):
     numberTypes: list[Decimal] = Field([], description='', min_length=1)
     # parameterisedNumberTypes: list[Annotated[
     #     NumberWithMeta,
-    #     NumberWithMeta.serializer(),
-    #     NumberWithMeta.validator(('@ref', )),
+    #     NumberWithMeta._serializer(),
+    #     NumberWithMeta._validator(('@ref', )),
     #     Field(decimal_places=2, max_digits=6)]] = Field(
     #         [],
     #         description='',

@@ -1,12 +1,16 @@
 """module for managing functions with "native" implementation"""
-from importlib import import_module
-from typing import Any, Callable
 import logging
+from collections.abc import Callable
+from importlib import import_module
+from typing import Any
 
+__all__ = ['rune_deregister_native', 'rune_register_native']
+
+_logger = logging.getLogger(__name__)
 _NATIVE_REGISTRY: dict[str, Callable] = {}
 
 
-def rune_execute_native(function_name: str, *args, **kwargs) -> Any:
+def _rune_execute_native(function_name: str, *args, **kwargs) -> Any:
     """Execute a registered native function by name."""
     if function := _NATIVE_REGISTRY.get(function_name):
         return function(*args, **kwargs)
@@ -15,6 +19,7 @@ def rune_execute_native(function_name: str, *args, **kwargs) -> Any:
         f"Function {function_name} doesn't have an implementation! "
         f"Available: {available or '<none>'}"
     )
+
 
 def rune_register_native(function_name: str, function: Callable) -> None:
     """Register a native function implementation under the given name."""
@@ -26,11 +31,10 @@ def rune_register_native(function_name: str, function: Callable) -> None:
 
 def rune_deregister_native(function_name: str) -> None:
     """Removes a native function implementation from the registry."""
-    if function_name in _NATIVE_REGISTRY:
-        del _NATIVE_REGISTRY[function_name]
+    _NATIVE_REGISTRY.pop(function_name, None)
 
 
-def rune_attempt_register_native_functions(
+def _rune_attempt_register_native_functions(
     function_names: list[str],
     native_pacakge="rune.native",
     rune_namespace_prefix: str | None = 'finos',
@@ -51,12 +55,12 @@ def rune_attempt_register_native_functions(
         try:
             module = import_module(module_name)
         except ModuleNotFoundError as exc:
-            logging.warning('Native function module import failed: %s', exc)
+            _logger.warning('Native function module import failed: %s', exc)
             continue
 
         native_impl = getattr(module, attr_name, None)
         if native_impl is None or not callable(native_impl):
-            logging.warning(
+            _logger.warning(
                 'Ignored native function %s. It was either not found or it is '
                 'not a callable', function_name)
             continue

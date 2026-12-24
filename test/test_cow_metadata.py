@@ -14,24 +14,24 @@ import pytest
 from pydantic import Field, PrivateAttr, ValidationError, validate_call
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.cow import rune_cow, rune_unwrap
-from rune.runtime.func_proxy import replaceable, rune_finalize_return
+from rune.runtime.cow import _rune_cow, _rune_unwrap
+from rune.runtime.func_proxy import _replaceable, _rune_finalize_return
 from rune.runtime.metadata import (
-    BaseReference,
     DateWithMeta,
-    EnumWithMetaMixin,
     KeyType,
     Reference,
     StrWithMeta,
+    _BaseReference,
+    _EnumWithMetaMixin,
 )
 from rune.runtime.metadata_list import _MetadataList
 from rune.runtime.object_builder import ObjectBuilder
-from rune.runtime.utils import rune_add_to_list, rune_resolve_attr, rune_unwrap_proxy
+from rune.runtime.utils import _rune_add_to_list, _rune_resolve_attr, _rune_unwrap_proxy
 
 
 class CodeList(BaseDataClass):
-    codes: Annotated[list[StrWithMeta], StrWithMeta.serializer(),
-                     StrWithMeta.validator(('@scheme',))] = Field(default_factory=list)
+    codes: Annotated[list[StrWithMeta], StrWithMeta._serializer(),
+                     StrWithMeta._validator(('@scheme',))] = Field(default_factory=list)
 
 
 class KeyedCodes(CodeList):
@@ -40,9 +40,9 @@ class KeyedCodes(CodeList):
 
 
 class CodeBook(BaseDataClass):
-    child: Annotated[KeyedCodes | None, KeyedCodes.validator(), KeyedCodes.serializer()] = None
-    refs: Annotated[list[KeyedCodes | BaseReference], KeyedCodes.serializer(),
-                    KeyedCodes.validator(('@key:external', '@ref:external'))] = Field(default_factory=list)
+    child: Annotated[KeyedCodes | None, KeyedCodes._validator(), KeyedCodes._serializer()] = None
+    refs: Annotated[list[KeyedCodes | _BaseReference], KeyedCodes._serializer(),
+                    KeyedCodes._validator(('@key:external', '@ref:external'))] = Field(default_factory=list)
     _KEY_REF_CONSTRAINTS = PrivateAttr(default={'refs': {'@ref:external'}})
 
 
@@ -50,18 +50,18 @@ class CodeBook(BaseDataClass):
 @pytest.mark.parametrize('replacement', ['external', 'original', 'none'])
 def test_saved_child_does_not_follow_replaced_field(detached, replacement):
     source = CodeBook(child=KeyedCodes(codes=['A']))
-    draft = rune_cow(source)
+    draft = _rune_cow(source)
     if detached:
         draft.refs.append(KeyedCodes())
     child = draft.child
-    saved = rune_resolve_attr(child, 'codes')
+    saved = _rune_resolve_attr(child, 'codes')
     other = {'external': KeyedCodes(codes=['B']), 'original': source.child, 'none': None}[replacement]
     draft.child = other
     saved.append('X')
     child.name = 'changed'
     assert list(saved) == ['A', 'X']
     assert source.child.codes == ['A'] and source.child.name == 'A'
-    assert rune_finalize_return(draft).child is other
+    assert _rune_finalize_return(draft).child is other
     if other is not None:
         expected = ['B'] if replacement == 'external' else ['A']
         assert other.codes == expected and other.name == 'A'
@@ -72,19 +72,19 @@ def test_saved_child_does_not_follow_replaced_field(detached, replacement):
 
 def test_saved_list_does_not_follow_whole_field_replacement():
     source = CodeList(codes=['original'])
-    draft = rune_cow(source)
+    draft = _rune_cow(source)
     saved = draft.codes
     draft.codes = ['new']
     saved.append('old only')
     assert list(saved) == ['original', 'old only']
-    assert rune_finalize_return(draft).codes == ['new']
+    assert _rune_finalize_return(draft).codes == ['new']
     assert source.codes == ['original']
 
 
 @pytest.mark.parametrize('detached', [False, True])
 def test_saved_item_does_not_follow_index_replacement(detached):
     source = CodeBook(refs=[KeyedCodes(codes=['A'])])
-    draft = rune_cow(source)
+    draft = _rune_cow(source)
     if detached:
         draft.refs.append(KeyedCodes())
     saved = draft.refs[0].codes
@@ -94,20 +94,20 @@ def test_saved_item_does_not_follow_index_replacement(detached):
     assert list(saved) == ['A', 'X']
     assert source.refs[0].codes == ['A']
     assert other.codes == ['B']
-    assert rune_finalize_return(draft).refs[0] is other
+    assert _rune_finalize_return(draft).refs[0] is other
 
 
 @pytest.mark.parametrize('replace', [True, False])
 def test_existing_detached_target_is_not_borrowed_again(replace):
     child = KeyedCodes()
     source = CodeBook(child=child, refs=[Reference(child, 'p1')])
-    draft = rune_cow(source)
+    draft = _rune_cow(source)
     if replace:
         draft.refs = [draft.child, Reference(draft.child)]
     else:
         draft.refs.append(draft.child)
     draft.refs[0].name = 'changed'
-    result = rune_finalize_return(draft)
+    result = _rune_finalize_return(draft)
     assert result.refs[0] is result.refs[1] is result.child
     assert result.get_object_by_key('p1', KeyType.EXTERNAL) is result.child
     assert result.child.name == 'changed'
@@ -120,7 +120,7 @@ def test_incoming_reference_only_detaches_on_first_write(mode, nested):
     """A reference to another graph must not grant write access to its child (#102)."""
     source = CodeBook(child=KeyedCodes(codes=['EUR']))
     ref = Reference(source.child, 'p1')
-    draft = rune_cow(CodeBook())
+    draft = _rune_cow(CodeBook())
     if mode == 'assign':
         draft.refs = [ref]
     elif mode == 'append':
@@ -138,22 +138,22 @@ def test_incoming_reference_only_detaches_on_first_write(mode, nested):
         draft.refs = CodeBook(refs=[ref]).refs
 
     saved = draft.refs[0]
-    assert rune_unwrap_proxy(saved) is source.child
+    assert _rune_unwrap_proxy(saved) is source.child
     if nested:
         saved.codes[0] = 'USD'
     else:
         saved.name = 'B'
     assert source.child.name == 'A' and source.child.codes == ['EUR']
-    assert source.child.get_rune_parent() is source
+    assert source.child._get_rune_parent() is source
     assert source.get_object_by_key('p1', KeyType.EXTERNAL) is source.child
 
-    result = rune_finalize_return(draft)
+    result = _rune_finalize_return(draft)
     target = result.refs[0]
-    assert target is rune_unwrap_proxy(saved) and target is not source.child
+    assert target is _rune_unwrap_proxy(saved) and target is not source.child
     assert target.name == ('A' if nested else 'B')
     assert target.codes == (['USD'] if nested else ['EUR'])
-    assert target.codes[0].get_rune_parent() is target
-    assert target.get_rune_parent() is None
+    assert target.codes[0]._get_rune_parent() is target
+    assert target._get_rune_parent() is None
     assert target.get_object_by_key('p1', KeyType.EXTERNAL) is target
     with pytest.raises(KeyError):
         result.get_object_by_key('p1', KeyType.EXTERNAL)
@@ -162,14 +162,14 @@ def test_incoming_reference_only_detaches_on_first_write(mode, nested):
 
 def test_incoming_reference_aliases_share_a_single_detached_copy():
     target = KeyedCodes(codes=['EUR'])
-    draft = rune_cow(CodeBook())
+    draft = _rune_cow(CodeBook())
     draft.refs = [Reference(target, 'p1'), Reference(target)]
     saved = draft.refs[1]
     draft.refs[0].name = 'B'
-    detached = rune_unwrap_proxy(saved)
+    detached = _rune_unwrap_proxy(saved)
     draft.refs.append(Reference(saved))
     draft.refs[2].codes.append('GBP')
-    result = rune_finalize_return(draft)
+    result = _rune_finalize_return(draft)
     assert result.refs[0] is result.refs[1] is result.refs[2] is detached
     assert detached.name == 'B' and detached.codes == ['EUR', 'GBP']
     assert target.name == 'A' and target.codes == ['EUR']
@@ -178,16 +178,16 @@ def test_incoming_reference_aliases_share_a_single_detached_copy():
 
 def test_incoming_reference_to_detached_descendant_stays_canonical():
     class Shelf(CodeBook):
-        nested: Annotated[CodeBook, CodeBook.validator(), CodeBook.serializer()]
+        nested: Annotated[CodeBook, CodeBook._validator(), CodeBook._serializer()]
 
     source = Shelf(nested=CodeBook(child=KeyedCodes()))
     ref = Reference(source.nested.child, 'p1')
-    draft = rune_cow(source)
+    draft = _rune_cow(source)
     draft.refs = [ref]
     draft.refs[0].name = 'B'
-    result = rune_finalize_return(draft)
+    result = _rune_finalize_return(draft)
     assert result.refs[0] is result.nested.child is result.get_object_by_key('p1', KeyType.EXTERNAL)
-    assert result.nested.child.get_rune_parent() is result.nested
+    assert result.nested.child._get_rune_parent() is result.nested
     assert result.nested.child.name == 'B' and source.nested.child.name == 'A'
 
 
@@ -196,7 +196,7 @@ def test_incoming_reference_to_detached_descendant_stays_canonical():
 def test_incoming_target_detaches_once_for_all_occurrences(mode, index):
     source = CodeBook()
     child = KeyedCodes(codes=['A'])
-    draft = rune_cow(source)
+    draft = _rune_cow(source)
     incoming = [child, Reference(child, 'p1')]
     if mode in ('reassign', 'reuse'):
         draft.refs = incoming
@@ -214,16 +214,16 @@ def test_incoming_target_detaches_once_for_all_occurrences(mode, index):
         draft.refs[:] = incoming
     saved = draft.refs
     sibling = saved[1 - index]
-    assert rune_unwrap_proxy(saved[index]) is child
+    assert _rune_unwrap_proxy(saved[index]) is child
     draft.refs[index].name = 'B'
     assert sibling.name == 'B'
     sibling.codes.append('C')
-    result = rune_finalize_return(draft)
+    result = _rune_finalize_return(draft)
     assert source.refs == []
     assert child.name == 'A' and child.codes == ['A']
-    assert result.refs[0] is result.refs[1] is rune_unwrap_proxy(sibling)
+    assert result.refs[0] is result.refs[1] is _rune_unwrap_proxy(sibling)
     assert result.refs[0].name == 'B' and result.refs[0].codes == ['A', 'C']
-    assert result.refs[0].get_rune_parent() is result
+    assert result.refs[0]._get_rune_parent() is result
     assert result.get_object_by_key('p1', KeyType.EXTERNAL) is result.refs[0]
     assert result.resolve_ref_key('refs', 0) is None
     assert result.resolve_ref_key('refs', 1) == 'p1'
@@ -233,8 +233,8 @@ def test_incoming_target_detaches_once_for_all_occurrences(mode, index):
 @pytest.mark.parametrize('access', ['retained', 'fresh', 'resolver', 'bulk'])
 def test_cow_list_converts_only_incoming_items(access):
     source = CodeList()
-    draft = rune_cow(source)
-    saved = rune_resolve_attr(draft, 'codes')
+    draft = _rune_cow(source)
+    saved = _rune_resolve_attr(draft, 'codes')
     with (patch.object(StrWithMeta, '_init_meta', autospec=True,
                        side_effect=StrWithMeta._init_meta) as conversions,
           patch.object(_MetadataList, '__deepcopy__', autospec=True,
@@ -242,43 +242,43 @@ def test_cow_list_converts_only_incoming_items(access):
           patch.object(CodeList, '_prepare_list', autospec=True,
                        side_effect=CodeList._prepare_list) as replacements):
         if access == 'bulk':
-            rune_add_to_list(saved, ['X'] * 100)
+            _rune_add_to_list(saved, ['X'] * 100)
         else:
             for _ in range(100):
                 if access == 'retained':
                     saved.append('X')
                 elif access == 'resolver':
-                    rune_add_to_list(rune_resolve_attr(draft, 'codes'), 'X')
+                    _rune_add_to_list(_rune_resolve_attr(draft, 'codes'), 'X')
                 else:
                     draft.codes.append('X')
         assert conversions.call_count == 100
         assert copies.call_count == 1
         replacements.assert_not_called()
-    result = rune_finalize_return(draft)
-    assert rune_unwrap_proxy(draft.codes) is result.codes
-    assert rune_unwrap_proxy(saved) is result.codes
+    result = _rune_finalize_return(draft)
+    assert _rune_unwrap_proxy(draft.codes) is result.codes
+    assert _rune_unwrap_proxy(saved) is result.codes
     assert result.codes == ['X'] * 100
     assert result.model_fields_set == {'codes'}
-    assert all(isinstance(v, StrWithMeta) and v.get_rune_parent() is result for v in result.codes)
+    assert all(isinstance(v, StrWithMeta) and v._get_rune_parent() is result for v in result.codes)
     assert source.codes == [] and source.model_fields_set == set()
 
 
 def test_cow_list_changes_propagate_to_ancestors():
     class Parent(BaseDataClass):
-        child: Annotated[CodeList, CodeList.validator(), CodeList.serializer()] = Field(
+        child: Annotated[CodeList, CodeList._validator(), CodeList._serializer()] = Field(
             default_factory=CodeList)
 
     source = Parent()
-    draft = rune_cow(source)
+    draft = _rune_cow(source)
     saved = draft.child.codes
     saved.append('one')
     draft.child.codes += ['two']
     saved.insert(0, 'zero')
     saved[1:] = ['ONE', 'TWO']
-    result = rune_finalize_return(draft)
+    result = _rune_finalize_return(draft)
     assert result.child.codes == ['zero', 'ONE', 'TWO']
-    assert all(v.get_rune_parent() is result.child for v in result.child.codes)
-    assert result.child.get_rune_parent() is result
+    assert all(v._get_rune_parent() is result.child for v in result.child.codes)
+    assert result.child._get_rune_parent() is result
     assert result.model_fields_set == {'child'}
     assert result.child.model_fields_set == {'codes'}
     assert source.child.codes == [] and source.model_fields_set == set()
@@ -287,10 +287,10 @@ def test_cow_list_changes_propagate_to_ancestors():
     draft.child = other
     draft.child.codes.append('borrowed')
     assert other.codes == []
-    assert rune_finalize_return(draft).child.codes == ['borrowed']
+    assert _rune_finalize_return(draft).child.codes == ['borrowed']
 
 
-class Currency(EnumWithMetaMixin, Enum):
+class Currency(_EnumWithMetaMixin, Enum):
     """Enum with metadata nested inside a complex model."""
 
     USD = 'USD'
@@ -300,14 +300,14 @@ class Leaf(BaseDataClass):
     """Complex value containing basic-type and enum metadata."""
 
     value: int
-    date: Annotated[DateWithMeta, DateWithMeta.validator(('@scheme',))]
-    currency: Annotated[Currency, Currency.validator(('@scheme',))]
+    date: Annotated[DateWithMeta, DateWithMeta._validator(('@scheme',))]
+    currency: Annotated[Currency, Currency._validator(('@scheme',))]
 
 
 class Branch(BaseDataClass):
     """Intermediate complex value with metadata on its child."""
 
-    leaf: Annotated[Leaf, Leaf.validator(('@key',))]
+    leaf: Annotated[Leaf, Leaf._validator(('@key',))]
 
 
 class DetailedValue(BaseDataClass):
@@ -320,19 +320,19 @@ class DetailedValue(BaseDataClass):
 class ModelRoot(BaseDataClass):
     """Root accepting a model instance with additional subtype fields."""
 
-    item: Annotated[BaseDataClass, BaseDataClass.validator()]
+    item: Annotated[BaseDataClass, BaseDataClass._validator()]
 
 
 class Root(BaseDataClass):
     """Root with a metadata-annotated complex field."""
 
-    branch: Annotated[Branch, Branch.validator(('@key',))]
+    branch: Annotated[Branch, Branch._validator(('@key',))]
 
 
 class ListedRoot(BaseDataClass):
     """Root with a metadata validator around the entire list."""
 
-    branches: Annotated[list[Branch], Branch.validator(('@key',))]
+    branches: Annotated[list[Branch], Branch._validator(('@key',))]
 
 
 ModelLoader = Callable[[type[BaseDataClass], dict[str, Any]], BaseDataClass]
@@ -368,7 +368,7 @@ def test_nested_metadata_survives_repeated_validation(
     """Every nested validator must preserve its input dictionary."""
     data = _branch_data()
     original = deepcopy(data)
-    value = rune_cow(data) if wrapped else data
+    value = _rune_cow(data) if wrapped else data
 
     for _ in range(2):
         result = load_model(Root, {'branch': value})
@@ -379,22 +379,22 @@ def test_nested_metadata_survives_repeated_validation(
         assert result.branch.leaf.currency == Currency.USD
         assert result.branch.leaf.currency.get_meta('scheme') == 'currency-scheme'
         assert data == original
-        assert rune_unwrap(value) == original
+        assert _rune_unwrap(value) == original
 
 
 def test_cow_dictionary_uses_current_shadow(load_model: ModelLoader) -> None:
     """Use changes made through the proxy without consuming either payload."""
     data = _branch_data()
     original = deepcopy(data)
-    proxy = rune_cow(data)
+    proxy = _rune_cow(data)
     proxy['leaf']['value'] = 2
-    shadow = deepcopy(rune_unwrap(proxy))
+    shadow = deepcopy(_rune_unwrap(proxy))
 
     result = load_model(Root, {'branch': proxy})
 
     assert result.branch.leaf.value == 2
     assert data == original
-    assert rune_unwrap(proxy) == shadow
+    assert _rune_unwrap(proxy) == shadow
 
 
 @pytest.mark.parametrize('wrapped', [False, True], ids=['list', 'cow_list'])
@@ -404,7 +404,7 @@ def test_list_preserves_nested_metadata(
     """List traversal must apply non-destructive extraction at every level."""
     data = [_branch_data()]
     original = deepcopy(data)
-    value = rune_cow(data) if wrapped else data
+    value = _rune_cow(data) if wrapped else data
 
     for _ in range(2):
         result = load_model(ListedRoot, {'branches': value})
@@ -412,7 +412,7 @@ def test_list_preserves_nested_metadata(
         assert result.branches[0].get_meta('key') == 'branch-1'
         assert result.branches[0].leaf.get_meta('key') == 'leaf-1'
         assert data == original
-        assert rune_unwrap(value) == original
+        assert _rune_unwrap(value) == original
 
 
 @pytest.mark.parametrize('changed', [False, True], ids=['original', 'shadow'])
@@ -421,10 +421,10 @@ def test_cow_model_retains_subtype_and_identity(
 ) -> None:
     """Unwrap model proxies without copying or rebuilding their targets."""
     original = DetailedValue(value=1, detail='subtype value')
-    proxy = rune_cow(original)
+    proxy = _rune_cow(original)
     if changed:
         proxy.value = 2
-    current = rune_unwrap(proxy)
+    current = _rune_unwrap(proxy)
 
     result = load_model(ModelRoot, {'item': proxy})
 
@@ -445,7 +445,7 @@ def test_cow_dictionary_does_not_require_deepcopy() -> None:
 
     data = NoDeepCopyDict(_branch_data())
 
-    result = Root(branch=rune_cow(data))
+    result = Root(branch=_rune_cow(data))
 
     assert result.branch.leaf.value == 1
     assert data == _branch_data()
@@ -459,13 +459,13 @@ def test_validation_failure_preserves_metadata(
     data = _branch_data()
     data['leaf']['value'] = 'invalid'
     original = deepcopy(data)
-    value = rune_cow(data) if wrapped else data
+    value = _rune_cow(data) if wrapped else data
 
     with pytest.raises(ValidationError):
         load_model(Root, {'branch': value})
 
     assert data == original
-    assert rune_unwrap(value) == original
+    assert _rune_unwrap(value) == original
 
 
 @pytest.mark.parametrize('field', ['date', 'currency'])
@@ -488,8 +488,8 @@ def test_basic_type_and_enum_accept_cow_dictionaries() -> None:
     original_date = dict(date_data)
     original_currency = dict(currency_data)
 
-    result = Leaf(value=1, date=rune_cow(date_data),
-                  currency=rune_cow(currency_data))
+    result = Leaf(value=1, date=_rune_cow(date_data),
+                  currency=_rune_cow(currency_data))
 
     assert result.date == date(2024, 1, 15)
     assert result.date.get_meta('scheme') == 'date-scheme'
@@ -499,11 +499,11 @@ def test_basic_type_and_enum_accept_cow_dictionaries() -> None:
     assert currency_data == original_currency
 
 
-@replaceable
+@_replaceable
 @validate_call
 def _construct_root(branch: Branch) -> Root:
     """Reproduce a generated Rune function constructing a complex result."""
-    branch = rune_cow(branch)
+    branch = _rune_cow(branch)
     return Root(branch=branch)
 
 

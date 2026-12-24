@@ -12,9 +12,9 @@ from rune.runtime.metadata import KeyType, Reference
 from rune.runtime.metadata_list import _MetadataList
 from rune.runtime.object_builder import ObjectBuilder
 from rune.runtime.reference_list import _ReferenceList
-from rune.runtime.utils import rune_mangle_name, rune_resolve_attr
+from rune.runtime.utils import _rune_mangle_name, _rune_resolve_attr
 
-__all__ = ["rune_cow", "rune_unwrap"]
+__all__: list[str] = []
 
 
 def _clone_for_write(value: Any) -> Any:
@@ -27,7 +27,7 @@ def _clone_for_write(value: Any) -> Any:
 def _rebind_references(owner: BaseDataClass | None, value: Any, borrowed: _BorrowedModels) -> Any:
     """Resolve only incoming occurrences against the detached graph."""
     if isinstance(value, Reference):
-        target = borrowed.resolve(owner, value.target, value.target_key, value.key_type)
+        target = borrowed._resolve(owner, value.target, value.target_key, value.key_type)
         if target is value.target:
             return value
         rebound = copy.copy(value)
@@ -35,14 +35,14 @@ def _rebind_references(owner: BaseDataClass | None, value: Any, borrowed: _Borro
         return rebound
     if isinstance(value, _ReferenceList):
         targets = {}
-        for item, reference in value.reference_items():
-            target = borrowed.resolve(owner, item, *reference)
+        for item, reference in value._reference_items():
+            target = borrowed._resolve(owner, item, *reference)
             if target is not item:
                 targets[id(item)] = target
         # A transferred batch can also contain the same target inline.
         # Keep each occurrence's original flag, including the inline ones.
         if targets:
-            return value.with_values(targets.get(id(item), item) for item in value)
+            return value._with_values(targets.get(id(item), item) for item in value)
         return value
     if isinstance(value, (list, tuple)) and any(isinstance(item, Reference) for item in value):
         return [_rebind_references(owner, item, borrowed) for item in value]
@@ -70,28 +70,28 @@ class _BorrowedModels(WeakValueDictionary[int, BaseDataClass]):
     """Remember caller-owned models across replacements of a list."""
 
     @cached_property
-    def detached(self) -> WeakValueDictionary[int, BaseDataClass]:
+    def _detached(self) -> WeakValueDictionary[int, BaseDataClass]:
         """Copies of external targets are absent from the draft's containment registry."""
         return WeakValueDictionary()
 
-    def resolve(self, owner: BaseDataClass | None, target: Any, key: str, kind: KeyType) -> Any:
+    def _resolve(self, owner: BaseDataClass | None, target: Any, key: str, kind: KeyType) -> Any:
         """Keep a local target canonical, or borrow the incoming target until a write."""
         if owner is not None:
             try:
                 return owner.get_object_by_key(key, kind)
             except KeyError:
                 pass
-        if id(target) not in self.detached:
-            self.remember(target, owner)
+        if id(target) not in self._detached:
+            self._remember(target, owner)
         return target
 
-    def remember(self, values, owner) -> None:
+    def _remember(self, values, owner) -> None:
         if isinstance(values, _ReferenceList):
-            values = values.contained_values()
+            values = values._contained_values()
         elif not isinstance(values, (list, tuple)):
             values = (values,)
         for item in values:
-            if isinstance(item, BaseDataClass) and (owner is None or item.get_rune_parent() is not owner):
+            if isinstance(item, BaseDataClass) and (owner is None or item._get_rune_parent() is not owner):
                 self[id(item)] = item
 
 
@@ -196,7 +196,7 @@ class _COWObject(_COWBase):
             return
         # Resolve sibling proxies against the detached graph.
         self._ensure_shadow()
-        self._set_attr(name, rune_unwrap(value))
+        self._set_attr(name, _rune_unwrap(value))
         if (previous := self._children.pop(name, None)) is not None:
             previous._unlink()
 
@@ -213,13 +213,13 @@ class _COWObject(_COWBase):
             value = _rebind_references(shadow, value, self._borrowed)
             if isinstance(value, (list, tuple)):
                 # Record caller ownership before the setter wires parents.
-                self._borrowed.remember(value, shadow)
+                self._borrowed._remember(value, shadow)
         setattr(shadow, name, value)
         self._mark_written()
         return getattr(shadow, name)
 
     def _rune_get_attr(self, attrib: str) -> Any:
-        """Resolver hook used by rune_resolve_attr."""
+        """Resolver hook used by _rune_resolve_attr."""
         return self._wrap_attr(attrib, getattr(self._current(), attrib, None))
 
     def __repr__(self) -> str:
@@ -230,7 +230,7 @@ class _COWBuilder(_COWBase):
     """Proxy for ObjectBuilder instances with copy-on-write semantics."""
 
     def __getattr__(self, name: str) -> Any:
-        key = rune_mangle_name(name)
+        key = _rune_mangle_name(name)
         target = self._current()
         if key in target._data:  # pylint: disable=protected-access
             value = target._data[key]  # pylint: disable=protected-access
@@ -243,7 +243,7 @@ class _COWBuilder(_COWBase):
         if name.startswith("_"):
             object.__setattr__(self, name, value)
             return
-        self._set_key(rune_mangle_name(name), rune_unwrap(value))
+        self._set_key(_rune_mangle_name(name), _rune_unwrap(value))
 
     def __getitem__(self, key):
         current = self._current()
@@ -251,7 +251,7 @@ class _COWBuilder(_COWBase):
         return _wrap_child(value, lambda new_value: self._set_item(key, new_value))
 
     def __setitem__(self, key, value) -> None:
-        self._set_item(key, rune_unwrap(value))
+        self._set_item(key, _rune_unwrap(value))
 
     def _set_item(self, key: str, value: Any) -> None:
         shadow = self._ensure_shadow()
@@ -283,10 +283,10 @@ class _COWBuilder(_COWBase):
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return rune_unwrap(self).to_dict()
+        return _rune_unwrap(self).to_dict()
 
     def to_model(self) -> BaseDataClass:
-        return rune_unwrap(self).to_model()
+        return _rune_unwrap(self).to_model()
 
     def __repr__(self) -> str:
         return f"COWBuilder({self._current()!r})"
@@ -305,15 +305,15 @@ class _COWBuilderPath:
         object.__setattr__(self, "_path", path)
 
     def __getattr__(self, name: str):
-        key = rune_mangle_name(name)
+        key = _rune_mangle_name(name)
         return _COWBuilderPath(self._root, self._path + [key])
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name in self.__slots__:
             object.__setattr__(self, name, value)
             return
-        key = rune_mangle_name(name)
-        self._root._set_path_value(self._path, key, rune_unwrap(value))
+        key = _rune_mangle_name(name)
+        self._root._set_path_value(self._path, key, _rune_unwrap(value))
 
 
 class _COWList(_COWBase, MutableSequence):
@@ -339,18 +339,18 @@ class _COWList(_COWBase, MutableSequence):
         """Replace all aliases while retaining the list's occurrence flags."""
         positions = [pos for pos, item in enumerate(shadow) if item is target]
         # A reference alone does not make its target a containment child.
-        owner = shadow._owner if any(shadow.reference_at(pos) is None for pos in positions) else None
-        parent = target.get_rune_parent()
+        owner = shadow._owner if any(shadow._reference_at(pos) is None for pos in positions) else None
+        parent = target._get_rune_parent()
         memo = {id(parent): owner} if parent is not None else {}
         detached = copy.deepcopy(target, memo)
         self._borrowed_proxies.pop(id(target), None)
         if owner is None:
             # The caller's parent and its key registry were excluded from the copy.
-            detached._register_keys(detached.serialise_meta())
-            self._borrowed.detached[id(detached)] = detached
+            detached._register_keys(detached._serialise_meta())
+            self._borrowed._detached[id(detached)] = detached
         else:
             for kind in KeyType:
-                if key := target.get_meta(kind.key_tag):
+                if key := target.get_meta(kind._key_tag):
                     registry = owner._get_object_map(kind)
                     if registry.get(key, target) is target:
                         registry[key] = detached
@@ -412,13 +412,13 @@ class _COWList(_COWBase, MutableSequence):
 
     def insert(self, index: int, value: Any) -> None:
         shadow = self._ensure_shadow()
-        shadow.insert(index, self._incoming(shadow, rune_unwrap(value)))
+        shadow.insert(index, self._incoming(shadow, _rune_unwrap(value)))
         self._mark_written()
 
     def _incoming(self, shadow, value):
         if isinstance(shadow, _ReferenceList):
             value = _rebind_references(shadow._owner, value, self._borrowed)
-            self._borrowed.remember(value, shadow._owner)
+            self._borrowed._remember(value, shadow._owner)
         return value
 
     def extend(self, values) -> None:
@@ -432,7 +432,7 @@ class _COWList(_COWBase, MutableSequence):
         if isinstance(values, _ReferenceList):
             incoming = values
         else:
-            incoming = [rune_unwrap(value) for value in values]
+            incoming = [_rune_unwrap(value) for value in values]
         shadow.extend(self._incoming(shadow, incoming))
         self._mark_written()
 
@@ -447,29 +447,29 @@ class _COWList(_COWBase, MutableSequence):
         if not isinstance(index, slice) and shadow[index] is value:
             self._mark_written()
             return
-        reference = (shadow.reference_at(index)
+        reference = (shadow._reference_at(index)
                      if isinstance(shadow, _ReferenceList) and not isinstance(index, slice)
                      else None)
         if reference is not None:
-            shadow.bind(index, rune_unwrap(value), *reference)  # type: ignore
+            shadow._bind(index, _rune_unwrap(value), *reference)  # type: ignore
         else:
-            shadow[index] = rune_unwrap(value)
+            shadow[index] = _rune_unwrap(value)
         self._mark_written()
 
     def _set_item(self, index, value: Any) -> None:
         shadow = self._ensure_shadow()
-        value = rune_unwrap(value)
+        value = _rune_unwrap(value)
         if isinstance(index, slice) and isinstance(shadow, _ReferenceList) and not isinstance(value, (list, tuple)):
             # Resolve and track each reference before the slice consumes an iterator.
-            value = [rune_unwrap(item) for item in value]
+            value = [_rune_unwrap(item) for item in value]
         shadow[index] = self._incoming(shadow, value)
         self._mark_written()
 
     def _rune_get_attr(self, attrib: str) -> Any:
-        # Mirrors rune_resolve_attr list flattening semantics.
+        # Mirrors _rune_resolve_attr list flattening semantics.
         res = []
         for elem in self._current():
-            elem_value = rune_resolve_attr(elem, attrib)
+            elem_value = _rune_resolve_attr(elem, attrib)
             if elem_value is None:
                 continue
             if isinstance(elem_value, (list, tuple)):
@@ -491,7 +491,7 @@ class _COWDict(_COWBase, MutableMapping):
         return _wrap_child(value, lambda new_value: self._set_item(key, new_value))
 
     def __setitem__(self, key, value) -> None:
-        self._set_item(key, rune_unwrap(value))
+        self._set_item(key, _rune_unwrap(value))
 
     def __delitem__(self, key) -> None:
         shadow = self._ensure_shadow()
@@ -530,7 +530,7 @@ class _COWSet(_COWBase, MutableSet):
 
     def add(self, value: Any) -> None:
         shadow = self._ensure_shadow()
-        shadow.add(rune_unwrap(value))
+        shadow.add(_rune_unwrap(value))
         self._mark_written()
 
     def discard(self, value: Any) -> None:
@@ -541,7 +541,7 @@ class _COWSet(_COWBase, MutableSet):
     def _rune_get_attr(self, attrib: str) -> Any:
         res = []
         for elem in self._current():
-            elem_value = rune_resolve_attr(elem, attrib)
+            elem_value = _rune_resolve_attr(elem, attrib)
             if elem_value is None:
                 continue
             if isinstance(elem_value, (list, tuple)):
@@ -554,12 +554,12 @@ class _COWSet(_COWBase, MutableSet):
         return f"COWSet({self._current()!r})"
 
 
-def rune_cow(value: Any) -> Any:
+def _rune_cow(value: Any) -> Any:
     """Wrap mutable input values in a copy-on-write proxy."""
     return _wrap_child(value, None)
 
 
-def rune_unwrap(value: Any) -> Any:
+def _rune_unwrap(value: Any) -> Any:
     """Unwrap COW proxies and recursively unwrap nested values."""
 
     memo: dict[int, Any] = {}

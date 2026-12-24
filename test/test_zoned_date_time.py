@@ -1,6 +1,7 @@
 '''tests related to the zoned datetime conversion'''
 import pytest
-from rune.runtime.utils import rune_zoned_date_time as rdt
+
+from rune.runtime.utils import _rune_zoned_date_time as rdt
 
 
 def test_naive():

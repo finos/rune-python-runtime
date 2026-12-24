@@ -20,11 +20,12 @@ in plain Python so that the runtime can own a regression guard for this behaviou
 without depending on the generator.
 '''
 from typing import Annotated, Optional
+
 import pytest
 from pydantic import Field
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.metadata import BaseReference, KeyType, UnresolvedReference
+from rune.runtime.metadata import KeyType, _BaseReference, _UnresolvedReference
 
 
 class Issuer(BaseDataClass):
@@ -46,11 +47,11 @@ class Contract(BaseDataClass):
 
 def _apply_deferred_annotations():
     '''Simulate what the bundle generator Phase 2 + Phase 3 does.'''
-    Contract.model_fields['issuerReference'].annotation = Optional[Issuer | BaseReference]
+    Contract.model_fields['issuerReference'].annotation = Optional[Issuer | _BaseReference]
     Contract.__annotations__['issuerReference'] = Annotated[
-        Optional[Issuer | BaseReference],
-        Issuer.serializer(),
-        Issuer.validator(('@key', '@key:external', '@ref', '@ref:external', '@ref:scoped')),
+        Optional[Issuer | _BaseReference],
+        Issuer._serializer(),
+        Issuer._validator(('@key', '@key:external', '@ref', '@ref:external', '@ref:scoped')),
     ]
     Contract.model_rebuild(force=True)
 
@@ -77,31 +78,31 @@ def test_deferred_list_targets_retain_keys_and_resolve(key_type):
 
     portfolio = Portfolio.rune_deserialize(data)
 
-    assert portfolio.issuers[0].get_meta(key_type.key_tag) == 'party1'
+    assert portfolio.issuers[0].get_meta(key_type._key_tag) == 'party1'
     assert portfolio.contracts[0].issuerReference is portfolio.issuers[0]
     assert portfolio.get_object_by_key('party1', key_type) is portfolio.issuers[0]
     assert portfolio.validate_model() == []
 
 
 def test_ref_external_deserializes_to_unresolved_reference():
-    '''A ref dict in a deferred field should produce an UnresolvedReference,
+    '''A ref dict in a deferred field should produce an _UnresolvedReference,
     not a validation error about missing required fields on the target type.'''
     data = {
         'name': 'test-contract',
         'issuerReference': {'@ref:external': 'party1'},
     }
     contract = Contract.model_validate(data)
-    assert isinstance(contract.issuerReference, UnresolvedReference)
+    assert isinstance(contract.issuerReference, _UnresolvedReference)
 
 
 def test_ref_internal_deserializes_to_unresolved_reference():
-    '''Internal @ref should also produce an UnresolvedReference.'''
+    '''Internal @ref should also produce an _UnresolvedReference.'''
     data = {
         'name': 'test-contract',
         'issuerReference': {'@ref': 'party1'},
     }
     contract = Contract.model_validate(data)
-    assert isinstance(contract.issuerReference, UnresolvedReference)
+    assert isinstance(contract.issuerReference, _UnresolvedReference)
 
 
 def test_none_field_accepted():

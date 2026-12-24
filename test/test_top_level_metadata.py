@@ -36,7 +36,7 @@ class Trade(BaseDataClass):
     '''no doc'''
     model_config = ConfigDict(defer_build=True)
     _ALLOWED_METADATA = {'@key', '@key:external'}
-    party: Annotated[Optional[Party], Party.serializer(), Party.validator(('@key', '@key:external'))] = Field(None, description='')
+    party: Annotated[Optional[Party], Party._serializer(), Party._validator(('@key', '@key:external'))] = Field(None, description='')
 
 
 class Plain(BaseDataClass):

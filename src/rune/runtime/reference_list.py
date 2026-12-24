@@ -11,6 +11,8 @@ from rune.runtime.metadata_list import _MetadataList
 if TYPE_CHECKING:
     from rune.runtime.metadata import KeyType
 
+__all__: list[str] = []
+
 
 class _ReferenceList(_MetadataList):
     '''Expose targets as list items while retaining their reference key/type.
@@ -26,7 +28,11 @@ class _ReferenceList(_MetadataList):
 
     def _entry(self, value: Any, reference=None, previous=None) -> tuple[Any, tuple[str, 'KeyType'] | None]:
         # Metadata imports this collection; defer the reverse import until use.
-        from rune.runtime.metadata import BaseReference, Reference, UnresolvedReference
+        from rune.runtime.metadata import (
+            Reference,
+            _BaseReference,
+            _UnresolvedReference,
+        )
 
         if isinstance(value, Reference):
             reference = (value.target_key, value.key_type)
@@ -35,41 +41,41 @@ class _ReferenceList(_MetadataList):
             if self._owner is not None:
                 self._owner._check_reference(self._field, value, reference[1], value, already_bound=True)
             return value, reference
-        if isinstance(value, BaseReference):
-            if (self._owner is not None and isinstance(value, UnresolvedReference)
-                    and value.key_type.rune_ref_tag not in self._owner._reference_constraints(self._field)):
-                raise ValueError(f'Ref of type {value.key_type} not allowed for {self._field}')
+        if isinstance(value, _BaseReference):
+            if (self._owner is not None and isinstance(value, _UnresolvedReference)
+                    and value._key_type.rune_ref_tag not in self._owner._reference_constraints(self._field)):
+                raise ValueError(f'Ref of type {value._key_type} not allowed for {self._field}')
             return value, None
         return self._inline(value, previous), None
 
-    def reference_at(self, index: int) -> tuple[str, 'KeyType'] | None:
+    def _reference_at(self, index: int) -> tuple[str, 'KeyType'] | None:
         '''Return the reference recorded for one occurrence, if any.'''
         return self._references[index]
 
-    def has_references(self) -> bool:
+    def _has_references(self) -> bool:
         '''Return whether any occurrence has a resolved reference key.'''
         return any(self._references)
 
-    def reference_items(self) -> Iterator[tuple[Any, tuple[str, 'KeyType']]]:
+    def _reference_items(self) -> Iterator[tuple[Any, tuple[str, 'KeyType']]]:
         '''Yield only targets with reference metadata.'''
         return ((value, reference) for value, reference in zip(self, self._references)
                 if reference is not None)
 
-    def contained_values(self) -> Iterator[Any]:
+    def _contained_values(self) -> Iterator[Any]:
         '''Yield inline entries without following reference edges.'''
-        if not self.has_references():
+        if not self._has_references():
             yield from self
         else:
             for value, reference in zip(self, self._references):
                 if reference is None:
                     yield value
 
-    def bind(self, index: int, target: Any, key: str, key_type: 'KeyType') -> None:
+    def _bind(self, index: int, target: Any, key: str, key_type: 'KeyType') -> None:
         '''Replace a reference token with its target without losing its key.'''
         list.__setitem__(self, index, target)
         self._references[index] = (key, key_type)
 
-    def with_values(self, values: Iterable[Any]) -> Self:
+    def _with_values(self, values: Iterable[Any]) -> Self:
         '''Keep occurrence metadata when validation replaces the item values.'''
         result = type(self)(converter=self._converter)
         list.extend(result, values)
@@ -98,7 +104,7 @@ class _ReferenceList(_MetadataList):
                 self._references[index] = references
         else:
             index = operator.index(index)
-            previous = self[index] if self.reference_at(index) is None else None
+            previous = self[index] if self._reference_at(index) is None else None
             value, reference = self._entry(value, previous=previous)
             with self._adopting((value,), (reference,)):
                 list.__setitem__(self, index, value)
@@ -139,7 +145,7 @@ class _ReferenceList(_MetadataList):
         super().clear()
         self._references.clear()
 
-    def remove_none(self) -> None:
+    def _remove_none(self) -> None:
         '''Remove None entries while preserving occurrence metadata.'''
         values = []
         references = []

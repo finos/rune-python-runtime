@@ -11,9 +11,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.cow import rune_cow, rune_unwrap
+from rune.runtime.cow import _rune_cow, _rune_unwrap
 from rune.runtime.metadata import DateTimeWithMeta, DateWithMeta, TimeWithMeta
-
 
 TemporalValue = DateWithMeta | TimeWithMeta | DateTimeWithMeta
 
@@ -144,10 +143,10 @@ def test_pydantic_deep_copy_preserves_shared_values(temporal_value: TemporalValu
 def test_cow_write_copies_temporal_values(temporal_value: TemporalValue) -> None:
     """The first COW write must clone a model containing temporal wrappers."""
     original = TemporalModel(first=temporal_value, second=temporal_value)
-    proxy = rune_cow(original)
+    proxy = _rune_cow(original)
 
     proxy.counter = 2
-    result = rune_unwrap(proxy)
+    result = _rune_unwrap(proxy)
 
     assert result.counter == 2
     assert original.counter == 1
@@ -161,10 +160,10 @@ def test_nested_cow_write_copies_temporal_values(temporal_value: TemporalValue) 
     """Cloning a child and then its parent must also handle temporal metadata."""
     original = TemporalParent(child=TemporalModel(
         first=temporal_value, second=temporal_value))
-    proxy = rune_cow(original)
+    proxy = _rune_cow(original)
 
     proxy.child.counter = 2
-    result = rune_unwrap(proxy)
+    result = _rune_unwrap(proxy)
 
     assert result.child.counter == 2
     assert original.child.counter == 1

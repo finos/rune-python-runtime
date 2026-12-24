@@ -67,11 +67,23 @@ version_file = "src/rune/runtime/version.py"
 [tool.pytest.ini_options]
 pythonpath = [
     ".",
+    "test/fixtures",
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# Keep the generator's import block, names, local bindings and field annotations intact.
+"test/fixtures/runecontract/**/*.py" = ["F401", "F841", "I001", "N999", "RUF012", "UP045"]
 # These fixtures reproduce generated Optional annotations (UP045) and
 # Pydantic private metadata defaults that must remain instance attributes (RUF012).
+"test/bugs/test_extra_meta.py" = ["RUF012"]
+"test/serializer-round-trip/test_basic.py" = ["UP045"]
+"test/serializer-round-trip/test_metakey.py" = ["RUF012", "UP045"]
 "test/test_basic_types_with_meta.py" = ["UP045"]
 "test/test_complex_types_with_meta.py" = ["RUF012"]
+"test/test_deep_keys_and_references.py" = ["RUF012", "UP045"]
+"test/test_deferred_ref_deserialization.py" = ["RUF012", "UP045"]
+"test/test_keys_and_references.py" = ["RUF012", "UP045"]
 "test/test_list_cardinality_serialise.py" = ["RUF012", "UP045"]
+"test/test_number_precision.py" = ["UP045"]
+"test/test_rune_parent.py" = ["RUF012", "UP045"]
+"test/test_top_level_metadata.py" = ["RUF012", "UP045"]

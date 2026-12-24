@@ -1,9 +1,10 @@
 # pylint: disable=missing-module-docstring, invalid-name, line-too-long
 from enum import Enum
+
 import rune.runtime.metadata
 
 
-class RoundingModeEnum(rune.runtime.metadata.EnumWithMetaMixin, Enum):
+class RoundingModeEnum(rune.runtime.metadata._EnumWithMetaMixin, Enum):
     """
     The enumerated values to specify the rounding direction when rounding of a number to nearest.  Used by function cdm.base.math.RoundToNearest.
     """
