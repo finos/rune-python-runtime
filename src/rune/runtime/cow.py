@@ -8,7 +8,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 from rune.runtime.base_data_class import BaseDataClass
-from rune.runtime.metadata import KeyType, Reference
+from rune.runtime.metadata import KeyType, Reference, _BaseMetaDataMixin
 from rune.runtime.metadata_list import _MetadataList
 from rune.runtime.object_builder import ObjectBuilder
 from rune.runtime.reference_list import _ReferenceList
@@ -20,8 +20,72 @@ __all__: list[str] = []
 def _clone_for_write(value: Any) -> Any:
     """Create a detached copy when a mutable value is first written."""
     if isinstance(value, BaseDataClass):
-        return value.model_copy(deep=True)
+        result = value.model_copy(deep=True)
+        _isolate_inline_children(result, set())
+        return result
     return copy.deepcopy(value)
+
+
+def _has_keys_or_refs(value: Any) -> bool:
+    """Splitting this subtree could duplicate a key or disconnect a reference."""
+    if not isinstance(value, _BaseMetaDataMixin):
+        return False
+    if any(value.get_meta(kind._key_tag) for kind in KeyType):
+        return True
+    if not isinstance(value, BaseDataClass):
+        return False
+    if value._get_rune_refs_container():
+        return True
+    for name in type(value)._reference_fields():
+        items = value.__dict__.get(name)
+        if isinstance(items, _ReferenceList) and items._has_references():
+            return True
+    return any(_has_keys_or_refs(child) for child in value._contained_values())
+
+
+def _isolate_inline_children(owner: BaseDataClass, seen: set[int]) -> None:
+    """Undo sharing preserved by deepcopy between independent inline occurrences."""
+    fields = type(owner)._containment_fields()
+    if not fields:
+        return
+
+    def isolate(child: BaseDataClass) -> BaseDataClass:
+        # One parent link can only describe one container. Within that
+        # container, the same child can also occur in several fields or slots.
+        parent = child._get_rune_parent()
+        if (parent is not owner or id(child) in seen) and not _has_keys_or_refs(child):
+            if parent is None:
+                child._set_rune_parent(owner)
+            else:
+                # Reuse the detached owner instead of copying the ancestor chain.
+                child = copy.deepcopy(child, {id(parent): owner})
+        if id(child) not in seen:
+            seen.add(id(child))
+            _isolate_inline_children(child, seen)
+        return child
+
+    refs = owner._get_rune_refs_container()
+    for name in fields:
+        if name in refs:
+            continue
+        value = owner.__dict__.get(name)
+        if isinstance(value, BaseDataClass):
+            owner.__dict__[name] = isolate(value)
+        elif isinstance(value, list):
+            # Direct assignment can reuse the list itself across model fields.
+            if type(value) is list:
+                if id(value) in seen:
+                    value = owner.__dict__[name] = value.copy()
+                seen.add(id(value))
+            for index, child in enumerate(value):
+                if not isinstance(child, BaseDataClass):
+                    continue
+                if isinstance(value, _ReferenceList) and value._reference_at(index) is not None:
+                    continue
+                detached = isolate(child)
+                if detached is not child:
+                    # Keep list occurrence metadata and the model's fields-set intact.
+                    list.__setitem__(value, index, detached)
 
 
 def _rebind_references(owner: BaseDataClass | None, value: Any, borrowed: _BorrowedModels) -> Any:
@@ -152,6 +216,7 @@ class _COWObject(_COWBase):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._children: dict[str, _COWBase] = {}
+        self._assigned: set[str] = set()
 
     def __getattr__(self, name: str) -> Any:
         return self._wrap_attr(name, getattr(self._current(), name))
@@ -169,17 +234,22 @@ class _COWObject(_COWBase):
             self._current().__pydantic_fields_set__.add(name)
             self._mark_written()
 
-        if (isinstance(value, _MetadataList)
+        # Original model lists already belong to the graph copied by the parent.
+        # Copying them again would also copy their children's parent links.
+        model_list = (type(value) is list and name not in self._assigned
+                      and name in type(self._current())._containment_fields())
+        if (isinstance(value, _MetadataList) or model_list
                 or isinstance(value, BaseDataClass) and name not in self._current()._get_rune_refs_container()):
-            # Reuse the proxy on nested lookups. A model assigned after the
-            # parent detached still needs its own copy on first write.
+            # Reuse the detached target even if another field was written first.
+            # Models assigned after detachment still need a copy on first write.
             child = self._children.get(name)
             if child is None or child._current() is not value:
-                if isinstance(value, _MetadataList):
-                    child = _COWList(value, on_write=written, writable_target=writable, read_target=current)
+                if isinstance(value, list):
+                    child = _COWList(value, on_write=written, writable_target=writable, read_target=current,
+                                     model_owner=self if model_list else None)
                     if isinstance(value, _ReferenceList):
                         child._borrowed = self._borrowed
-                elif self._shadow is None:
+                elif name not in self._assigned:
                     child = _COWObject(value, on_write=written, writable_target=writable, read_target=current)
                 else:
                     child = _COWObject(value, on_write=lambda new_value: self._set_attr(name, new_value))
@@ -197,6 +267,7 @@ class _COWObject(_COWBase):
         # Resolve sibling proxies against the detached graph.
         self._ensure_shadow()
         self._set_attr(name, _rune_unwrap(value))
+        self._assigned.add(name)
         if (previous := self._children.pop(name, None)) is not None:
             previous._unlink()
 
@@ -319,11 +390,16 @@ class _COWBuilderPath:
 class _COWList(_COWBase, MutableSequence):
     """List wrapper with copy-on-write behavior."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, model_owner: _COWObject | None = None, **kwargs):
         super().__init__(*args, **kwargs)
-        # Multiple occurrences of one model must detach together on first edit.
+        self._model_owner = model_owner
+        # Explicit references to a borrowed target detach together on first edit.
         self._borrowed_proxies: WeakValueDictionary[int, _COWObject] = WeakValueDictionary()
         self._pending: WeakValueDictionary[int, _COWObject] | None = None
+
+    def _unlink(self) -> None:
+        super()._unlink()
+        self._model_owner = None
 
     def _ensure_shadow(self) -> Any:
         shadow = super()._ensure_shadow()
@@ -368,12 +444,17 @@ class _COWList(_COWBase, MutableSequence):
 
     def _wrap_item(self, index: int | slice, value: Any) -> Any:
         def callback(new_value: Any) -> None:
+            if (self._model_owner is not None and isinstance(new_value, BaseDataClass)
+                    and not _has_keys_or_refs(new_value)):
+                new_value._set_rune_parent(self._model_owner._current())
             self._set_child(index, new_value)
 
         current = self._current()
-        if (isinstance(current, _ReferenceList) and not isinstance(index, slice)
-                and isinstance(value, BaseDataClass)):
+        if (not isinstance(index, slice) and isinstance(value, BaseDataClass)
+                and (isinstance(current, _ReferenceList) or self._model_owner is not None)):
             if id(value) in self._borrowed:
+                if not isinstance(current, _ReferenceList):
+                    return _wrap_child(value, callback)
                 # All aliases share this proxy, even if the list is reordered
                 # between retrieving the item and its first write.
                 proxy = self._borrowed_proxies.get(id(value))
@@ -419,6 +500,9 @@ class _COWList(_COWBase, MutableSequence):
         if isinstance(shadow, _ReferenceList):
             value = _rebind_references(shadow._owner, value, self._borrowed)
             self._borrowed._remember(value, shadow._owner)
+        elif self._model_owner is not None:
+            # Plain model lists can also receive caller-owned items after detachment.
+            self._borrowed._remember(list(value) if isinstance(value, _ReferenceList) else value, None)
         return value
 
     def extend(self, values) -> None:
@@ -459,8 +543,9 @@ class _COWList(_COWBase, MutableSequence):
     def _set_item(self, index, value: Any) -> None:
         shadow = self._ensure_shadow()
         value = _rune_unwrap(value)
-        if isinstance(index, slice) and isinstance(shadow, _ReferenceList) and not isinstance(value, (list, tuple)):
-            # Resolve and track each reference before the slice consumes an iterator.
+        if (isinstance(index, slice) and not isinstance(value, (list, tuple))
+                and (isinstance(shadow, _ReferenceList) or self._model_owner is not None)):
+            # Track each incoming model before the slice consumes an iterator.
             value = [_rune_unwrap(item) for item in value]
         shadow[index] = self._incoming(shadow, value)
         self._mark_written()
