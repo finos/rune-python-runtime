@@ -71,7 +71,8 @@ These contracts interact: choice flattening must preserve reference occurrences,
 and builders and collection helpers must preserve occurrence metadata. A single
 target can appear inline and by reference in the same list, so reference intent
 cannot be inferred from object identity. Use `rune_sorted` when sorting must retain
-that metadata; built-in `sorted` returns a plain list.
+that metadata; built-in `sorted` returns a plain list. The helper for Rune `distinct`
+also retains it, and compares metadata as well as values, which `==` does not.
 
 Keep detailed rules and implementation status in the individual design documents.
 Use this overview as the entry point when adding further design topics.

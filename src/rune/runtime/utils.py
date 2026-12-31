@@ -419,6 +419,91 @@ def _rune_add_to_list(rune_list: list, value: Any) -> None:
             "and cannot be None.")
 
 
+def _rune_distinct(values: Any) -> list[Any]:
+    '''Return the first of each equal item, in the original order.
+
+    Unlike `==`, items are equal only if their metadata is equal too, at every
+    level of an object. This follows the `equals` method of the Java classes.
+    Numbers are compared by value, so 1.0 and 1.00 are equal. None items are
+    dropped, as in Java.
+
+    COW proxies are compared by their current value and returned as they are.
+    A reference list retains its reference occurrences.
+    '''
+    current = _rune_unwrap_proxy(values)
+    references = current._references if isinstance(current, _ReferenceList) else None
+    items = [] if values is None else list(_to_list(values))
+
+    seen = set()
+    kept = []
+    for index, item in enumerate(items):
+        if item is None:
+            continue
+        key = _distinct_key(item, references[index] if references else None)
+        if key not in seen:
+            seen.add(key)
+            kept.append(index)
+
+    if references is None:
+        return [items[index] for index in kept]
+    # Filter the values and their references together, outside the owning model.
+    result = type(current)(converter=current._converter)
+    list.extend(result, (items[index] for index in kept))
+    result._references = [references[index] for index in kept]
+    return result
+
+
+def _distinct_key(value: Any, reference: Any = None, active: tuple[int, ...] = ()) -> Any:
+    '''Return a hashable key which is equal for equal values with equal metadata.
+
+    `reference` is the key and type of a reference to the value. `active` holds
+    the ids of the enclosing objects, as a reference can point back to one.
+    '''
+    # These modules import utilities from this module.
+    from rune.runtime.base_data_class import BaseDataClass
+    from rune.runtime.metadata import (
+        Reference,
+        _BaseMetaDataMixin,
+        _EnumWrapper,
+        _UnresolvedReference,
+    )
+    from rune.runtime.object_builder import ObjectBuilder
+
+    value = _rune_unwrap_proxy(value)
+    if isinstance(value, Reference):
+        reference, value = (value.target_key, value.key_type), value.target
+    elif isinstance(value, _UnresolvedReference):
+        reference, value = (value._key, value._key_type), None
+    if reference is not None:
+        return ('reference', reference, _distinct_key(value, active=active))
+    if _is_rune_list_like(value):
+        # An empty list is the same as an absent one.
+        references = value._references if isinstance(value, _ReferenceList) else [None] * len(value)
+        return tuple(_distinct_key(item, ref, active) for item, ref in zip(value, references)) or None
+
+    metadata = None
+    if isinstance(value, _BaseMetaDataMixin):
+        # Allowed but unset metadata is stored as None.
+        metadata = frozenset((name, item) for name, item in value._get_meta_container().items()
+                             if item is not None) or None
+
+    if isinstance(value, (BaseDataClass, ObjectBuilder)):
+        if id(value) in active:
+            return ('enclosing', active.index(id(value)))
+        active = (*active, id(value))
+        if isinstance(value, ObjectBuilder):
+            model, fields, refs = value._model_cls, value._data, {}
+        else:
+            model, refs = type(value), value._get_rune_refs_container()
+            fields = {name: value.__dict__.get(name) for name in model.model_fields}
+        keys = ((name, _distinct_key(field, refs.get(name), active)) for name, field in fields.items())
+        return (model, metadata, frozenset((name, key) for name, key in keys if key is not None))
+
+    if isinstance(value, _EnumWrapper):
+        value = value.enum_instance
+    return value if metadata is None else (value, metadata)
+
+
 class _NullObject:
     '''
     Replicates the rune null comparison behaviour as defined in:

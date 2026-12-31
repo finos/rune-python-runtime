@@ -82,6 +82,7 @@ pythonpath = [
 "test/test_complex_types_with_meta.py" = ["RUF012"]
 "test/test_deep_keys_and_references.py" = ["RUF012", "UP045"]
 "test/test_deferred_ref_deserialization.py" = ["RUF012", "UP045"]
+"test/test_distinct.py" = ["RUF012"]
 "test/test_keys_and_references.py" = ["RUF012", "UP045"]
 "test/test_list_cardinality_serialise.py" = ["RUF012", "UP045"]
 "test/test_number_precision.py" = ["UP045"]
