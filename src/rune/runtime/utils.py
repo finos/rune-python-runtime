@@ -292,11 +292,20 @@ _cmp = {
 }
 
 
+_ORDERING = frozenset(('>=', '<=', '>', '<'))
+
+
 def _rune_all_elements(lhs, op, rhs) -> bool:
-    '''Checks that two lists have the same elements'''
+    '''Checks that all element pairs of two equally long lists satisfy the comparison.
+
+    An ordering comparison with an empty list is False, as with None.
+    '''
     cmp = _cmp[op]
     op1 = _to_list(lhs)
     op2 = _to_list(rhs)
+
+    if op in _ORDERING and (len(op1) == 0 or len(op2) == 0):
+        return False
 
     return all(
         cmp(el1, el2)
@@ -304,9 +313,9 @@ def _rune_all_elements(lhs, op, rhs) -> bool:
 
 
 def _rune_disjoint(op1, op2):
-    '''Checks if two lists have no common elements'''
-    op1 = set(_to_list(op1))
-    op2 = set(_to_list(op2))
+    '''Checks if two lists have no common elements, ignoring absent (None) ones'''
+    op1 = {item for item in _to_list(op1) if item is not None}
+    op2 = {item for item in _to_list(op2) if item is not None}
     return not op1 & op2
 
 
@@ -437,10 +446,10 @@ class _NullObject:
         return False
 
     def __lt__(self, other):
-        return True
+        return False
 
     def __le__(self, other):
-        return True
+        return False
 
 
 _NULLOBJECT = _NullObject()

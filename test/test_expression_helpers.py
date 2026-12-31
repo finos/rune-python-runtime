@@ -3,6 +3,8 @@
 
 """Rune expression behavior used by generated conditions and functions."""
 
+from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +12,7 @@ import pytest
 from rune.runtime.cow import _rune_cow
 from rune.runtime.utils import (
     _rune_all_elements,
+    _rune_any_elements,
     _rune_check_cardinality,
     _rune_contains,
     _rune_count,
@@ -107,7 +110,47 @@ def test_deep_resolution_with_no_selected_option(choice):
 
 
 @pytest.mark.parametrize(('operator', 'expected'), [
-    ('<>', True), ('<', True), ('<=', True), ('>', False), ('>=', False),
+    ('<>', True), ('<', False), ('<=', False), ('>', False), ('>=', False),
 ])
 def test_null_comparison_in_generated_predicates(operator, expected):
     assert _rune_all_elements(None, operator, 1) is expected
+
+
+ABSENT_OPERANDS = [(5, None), (None, 5), (None, None), (5, []), ([], 5), ([], []), (None, []), ([], None)]
+
+
+@pytest.mark.parametrize('compare', [_rune_all_elements, _rune_any_elements])
+@pytest.mark.parametrize('operator', ['>', '>=', '<', '<='])
+@pytest.mark.parametrize(('left', 'right'), ABSENT_OPERANDS)
+def test_ordering_with_an_absent_operand_is_false(compare, operator, left, right):
+    assert compare(left, operator, right) is False
+    assert compare(_rune_cow(left), operator, _rune_cow(right)) is False
+
+
+@pytest.mark.parametrize('value', [Decimal('1.5'), 'a', date(2026, 1, 1)])
+@pytest.mark.parametrize('operator', ['>', '>=', '<', '<='])
+def test_ordering_with_none_is_false_for_other_comparable_types(operator, value):
+    assert _rune_all_elements(value, operator, None) is False
+    assert _rune_all_elements(None, operator, value) is False
+
+
+@pytest.mark.parametrize(('left', 'operator', 'right', 'expected'), [
+    ([1, 2], '<', [2, 3], True),
+    ([1, 3], '<', [2, 3], False),
+    ([1, None], '<', [2, 3], False),
+    ([1, 2], '<', [2], False),
+    ([], '=', [], True),
+])
+def test_all_elements_with_present_operands_and_empty_equality(left, operator, right, expected):
+    assert _rune_all_elements(left, operator, right) is expected
+
+
+@pytest.mark.parametrize(('left', 'right'), ABSENT_OPERANDS)
+def test_disjoint_with_an_absent_operand_is_true(left, right):
+    assert _rune_disjoint(left, right) is True
+    assert _rune_disjoint(_rune_cow(left), _rune_cow(right)) is True
+
+
+def test_disjoint_ignores_none_items_but_not_falsey_ones():
+    assert _rune_disjoint([None, 1], [None, 2]) is True
+    assert _rune_disjoint([None, 0], [None, 0]) is False
