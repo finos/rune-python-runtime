@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import operator
 from collections.abc import Callable, MutableMapping, MutableSequence, MutableSet
 from functools import cached_property
 from typing import Any
@@ -17,13 +18,13 @@ from rune.runtime.utils import _rune_mangle_name, _rune_resolve_attr
 __all__: list[str] = []
 
 
-def _clone_for_write(value: Any) -> Any:
+def _clone_for_write(value: Any, memo: dict[int, Any] | None = None) -> Any:
     """Create a detached copy when a mutable value is first written."""
     if isinstance(value, BaseDataClass):
-        result = value.model_copy(deep=True)
+        result = value.model_copy(deep=True) if memo is None else copy.deepcopy(value, memo)
         _isolate_inline_children(result, set())
         return result
-    return copy.deepcopy(value)
+    return copy.deepcopy(value, memo)
 
 
 def _has_keys_or_refs(value: Any) -> bool:
@@ -70,12 +71,12 @@ def _isolate_inline_children(owner: BaseDataClass, seen: set[int]) -> None:
             continue
         value = owner.__dict__.get(name)
         if isinstance(value, BaseDataClass):
-            owner.__dict__[name] = isolate(value)
+            owner.__dict__[name] = isolate(value) # type: ignore
         elif isinstance(value, list):
             # Direct assignment can reuse the list itself across model fields.
             if type(value) is list:
                 if id(value) in seen:
-                    value = owner.__dict__[name] = value.copy()
+                    value = owner.__dict__[name] = value.copy() # type: ignore
                 seen.add(id(value))
             for index, child in enumerate(value):
                 if not isinstance(child, BaseDataClass):
@@ -393,9 +394,13 @@ class _COWList(_COWBase, MutableSequence):
     def __init__(self, *args, model_owner: _COWObject | None = None, **kwargs):
         super().__init__(*args, **kwargs)
         self._model_owner = model_owner
-        # Explicit references to a borrowed target detach together on first edit.
-        self._borrowed_proxies: WeakValueDictionary[int, _COWObject] = WeakValueDictionary()
+        # Track inline reads only while the caller holds the proxy.
+        # After detachment each slot retains its proxy's ownership state.
         self._pending: WeakValueDictionary[int, _COWObject] | None = None
+        self._slots: list[_COWObject | None] | None = None
+
+        # References share assignment state even if the first slot is removed.
+        self._aliases: dict[int, _COWObject] = {}
 
     def _unlink(self) -> None:
         super()._unlink()
@@ -406,20 +411,45 @@ class _COWList(_COWBase, MutableSequence):
         # Bind retained item proxies before an insert, replacement or reorder
         # can give their old index to a different child.
         if self._pending:
+            if self._slots is None:
+                self._slots = [None] * len(shadow) # type: ignore
             for index, proxy in self._pending.items():
-                proxy._shadow = shadow[index]
+                item = shadow[index]
+                proxy._shadow = item
+                self._slots[index] = proxy # type: ignore
+                if self._aliases.pop(id(proxy._original), None) is not None:
+                    self._aliases[id(item)] = proxy
             self._pending = None
         return shadow
 
-    def _detach_item(self, shadow: _ReferenceList, target: BaseDataClass) -> BaseDataClass:
-        """Replace all aliases while retaining the list's occurrence flags."""
-        positions = [pos for pos, item in enumerate(shadow) if item is target]
+    def _detach_inline(self, index: int, proxy: _COWObject) -> BaseDataClass:
+        """Copy just the edited occurrence of a caller-owned inline item."""
+        slots = self._slots
+        assert slots is not None
+        # A saved item may have moved or been removed since the lookup.
+        if index >= len(slots) or slots[index] is not proxy:
+            try:
+                index = slots.index(proxy)
+            except ValueError:
+                return _clone_for_write(proxy._original)
+        shadow = self._ensure_shadow()
+        if isinstance(shadow, _ReferenceList):
+            return self._detach_item(shadow, proxy._original, [index])
+        item = _clone_for_write(proxy._original)
+        if self._model_owner is not None and not _has_keys_or_refs(item):
+            item._set_rune_parent(self._model_owner._current())
+        shadow[index] = item
+        return item
+
+    def _detach_item(self, shadow: _ReferenceList, target: BaseDataClass, positions: list[int]) -> BaseDataClass:
+        """Replace one inline occurrence or all aliases without changing reference flags."""
         # A reference alone does not make its target a containment child.
         owner = shadow._owner if any(shadow._reference_at(pos) is None for pos in positions) else None
         parent = target._get_rune_parent()
         memo = {id(parent): owner} if parent is not None else {}
-        detached = copy.deepcopy(target, memo)
-        self._borrowed_proxies.pop(id(target), None)
+        detached = _clone_for_write(target, memo)
+        if (proxy := self._aliases.pop(id(target), None)) is not None and positions:
+            self._aliases[id(detached)] = proxy
         if owner is None:
             # The caller's parent and its key registry were excluded from the copy.
             detached._register_keys(detached._serialise_meta())
@@ -437,45 +467,55 @@ class _COWList(_COWBase, MutableSequence):
     def __len__(self) -> int:
         return len(self._current())
 
-    def __getitem__(self, index):
+    # Use MutableSequence's index-based iteration. A write between yields
+    # can replace the entire list, so each lookup must read the current one.
+    def __getitem__(self, index): # pyright: ignore[reportIncompatibleMethodOverride]
         current = self._current()
+        if not isinstance(index, slice):
+            index = operator.index(index)
         value = current[index]
-        return self._wrap_item(index, value)
+        if (isinstance(index, slice) or not isinstance(value, BaseDataClass)
+                or (self._model_owner is None and not isinstance(current, _ReferenceList))):
+            return _wrap_child(value, lambda new_value: self._set_child(index, new_value))
 
-    def _wrap_item(self, index: int | slice, value: Any) -> Any:
-        def callback(new_value: Any) -> None:
-            if (self._model_owner is not None and isinstance(new_value, BaseDataClass)
-                    and not _has_keys_or_refs(new_value)):
-                new_value._set_rune_parent(self._model_owner._current())
-            self._set_child(index, new_value)
+        if index < 0:
+            index += len(current)
+        if self._slots is not None and (proxy := self._slots[index]) is not None:
+            return proxy
+        if (proxy := self._aliases.get(id(value))) is not None:
+            return proxy
 
-        current = self._current()
-        if (not isinstance(index, slice) and isinstance(value, BaseDataClass)
-                and (isinstance(current, _ReferenceList) or self._model_owner is not None)):
-            if id(value) in self._borrowed:
-                if not isinstance(current, _ReferenceList):
-                    return _wrap_child(value, callback)
-                # All aliases share this proxy, even if the list is reordered
-                # between retrieving the item and its first write.
-                proxy = self._borrowed_proxies.get(id(value))
-                if proxy is None:
-                    proxy = _COWObject(
-                        value, on_write=lambda _: self._mark_written(),
-                        writable_target=lambda: self._detach_item(self._ensure_shadow(), value))
-                    self._borrowed_proxies[id(value)] = proxy
-                return proxy
+        def written(_):
+            self._mark_written()
 
-            if self._shadow is not None:
-                return _COWObject(value, on_write=lambda _: self._mark_written(), writable_target=lambda: value)
+        references = isinstance(current, _ReferenceList)
+        keyed = references and any(value.get_meta(kind._key_tag) for kind in KeyType)
+        borrowed = (references or self._shadow is not None) and id(value) in self._borrowed
+        if borrowed or self._shadow is not None:
+            def writable():
+                if not borrowed:
+                    return value
+                if keyed:
+                    shadow = self._ensure_shadow()
+                    positions = [pos for pos, item in enumerate(shadow) if item is value]
+                    return self._detach_item(shadow, value, positions)
+                return self._detach_inline(index, proxy) # pyright: ignore[reportArgumentType]
+
+            if self._slots is None:
+                self._slots = [None] * len(current) # pyright: ignore[reportAttributeAccessIssue]
+            proxy = self._slots[index] = _COWObject(value, on_write=written, writable_target=writable) # pyright: ignore[reportOptionalSubscript]
+        else:
             if self._pending is None:
                 self._pending = WeakValueDictionary()
-            proxy = self._pending.get(index)
-            if proxy is None:
-                proxy = _COWObject(value, on_write=lambda _: self._mark_written(),
-                                   writable_target=lambda: self._ensure_shadow()[index])
-                self._pending[index] = proxy
-            return proxy
-        return _wrap_child(value, callback)
+            if (proxy := self._pending.get(index)) is not None:
+                return proxy
+            proxy = _COWObject(value, on_write=written, writable_target=lambda: self._ensure_shadow()[index])
+            self._pending[index] = proxy
+        # A keyed target and its references already have one identity,
+        # even when several aliases are saved before the first write.
+        if keyed:
+            self._aliases[id(value)] = proxy
+        return proxy
 
     def __setitem__(self, index, value) -> None:
         self._set_item(index, value)
@@ -483,17 +523,32 @@ class _COWList(_COWBase, MutableSequence):
     def __delitem__(self, index) -> None:
         shadow = self._ensure_shadow()
         del shadow[index]
+        if self._slots is not None:
+            del self._slots[index]
+        self._discard_removed_aliases(shadow)
         self._mark_written()
 
+    def _discard_removed_aliases(self, shadow) -> None:
+        """Retain assignment state only while at least one occurrence remains."""
+        if self._aliases:
+            for target_id in self._aliases.keys() - {id(item) for item in shadow}:
+                del self._aliases[target_id]
+
     def reverse(self) -> None:
-        if not isinstance(self._current(), _ReferenceList):
+        if self._model_owner is None and not isinstance(self._current(), _ReferenceList):
             return super().reverse()
+        if self._model_owner is not None and len(self) < 2:
+            return
         self._ensure_shadow().reverse()
+        if self._slots is not None:
+            self._slots.reverse()
         self._mark_written()
 
     def insert(self, index: int, value: Any) -> None:
         shadow = self._ensure_shadow()
         shadow.insert(index, self._incoming(shadow, _rune_unwrap(value)))
+        if self._slots is not None:
+            self._slots.insert(index, None)
         self._mark_written()
 
     def _incoming(self, shadow, value):
@@ -502,6 +557,11 @@ class _COWList(_COWBase, MutableSequence):
             self._borrowed._remember(value, shadow._owner)
         elif self._model_owner is not None:
             # Plain model lists can also receive caller-owned items after detachment.
+            owner = self._model_owner._current()
+            if (isinstance(value, BaseDataClass) and value._get_rune_parent() is owner
+                    and not _has_keys_or_refs(value)):
+                # A draft item inserted again must not follow writes to its original slot.
+                return _clone_for_write(value, {id(owner): owner})
             self._borrowed._remember(list(value) if isinstance(value, _ReferenceList) else value, None)
         return value
 
@@ -518,12 +578,9 @@ class _COWList(_COWBase, MutableSequence):
         else:
             incoming = [_rune_unwrap(value) for value in values]
         shadow.extend(self._incoming(shadow, incoming))
+        if self._slots is not None:
+            self._slots.extend([None] * (len(shadow) - len(self._slots)))
         self._mark_written()
-
-    def __iter__(self):
-        current = self._current()
-        for idx, value in enumerate(current):
-            yield self._wrap_item(idx, value)
 
     def _set_child(self, index, value: Any) -> None:
         '''Keep reference intent when a contained object's COW proxy changes.'''
@@ -537,8 +594,17 @@ class _COWList(_COWBase, MutableSequence):
         if reference is not None:
             shadow._bind(index, _rune_unwrap(value), *reference)  # type: ignore
         else:
-            shadow[index] = _rune_unwrap(value)
+            self._replace(shadow, index, _rune_unwrap(value))
         self._mark_written()
+
+    def _replace(self, shadow, index, value):
+        # For a self-slice, compute the replacement length before changing the list.
+        slots = self._slots
+        replacement = [None] * len(value) if slots is not None and isinstance(index, slice) else None
+        shadow[index] = value
+        if slots is not None:
+            slots[index] = replacement # type: ignore
+        self._discard_removed_aliases(shadow)
 
     def _set_item(self, index, value: Any) -> None:
         shadow = self._ensure_shadow()
@@ -547,7 +613,7 @@ class _COWList(_COWBase, MutableSequence):
                 and (isinstance(shadow, _ReferenceList) or self._model_owner is not None)):
             # Track each incoming model before the slice consumes an iterator.
             value = [_rune_unwrap(item) for item in value]
-        shadow[index] = self._incoming(shadow, value)
+        self._replace(shadow, index, self._incoming(shadow, value))
         self._mark_written()
 
     def _rune_get_attr(self, attrib: str) -> Any:
